@@ -1,32 +1,44 @@
 import { Membrane } from '../membrane';
-import { PermeateCallback } from '../membrane.types';
 import { CollectionMembrane } from '../membranes/collection-membrane';
 import { NullableMembrane } from '../membranes/nullable-membrane';
 import { ObjectMembrane } from '../membranes/object-membrane';
 import { ObjectProjectionMembrane } from '../membranes/object-projection-membrane';
+import { ObjectReplaceMembrane } from '../membranes/object-replace-membrane';
 import { ProxyMembrane } from '../membranes/proxy-membrane';
 import { ScalarMembrane } from '../membranes/scalar-membrane';
 import { SequenceMembrane } from '../membranes/sequence-membrane';
 import { StreamMembrane } from '../membranes/stream-membrane';
 
-const cb = (fn: (...args: any[]) => any) =>
-  jest.fn(fn) as unknown as jest.Mock & PermeateCallback;
-
 describe('Membrane factory', () => {
   describe('.object()', () => {
     it('should return an ObjectMembrane instance', () => {
-      const membrane = Membrane.object(
-        cb(async (base: any) => base),
-        'overwrite',
-      );
+      const membrane = Membrane.object(jest.fn(async (base: any) => base));
 
       expect(membrane).toBeInstanceOf(ObjectMembrane);
     });
 
     it('should diffuse correctly', async () => {
       const membrane = Membrane.object(
-        cb(async (base: any) => ({ ...base, extra: true })),
-        'overwrite',
+        jest.fn(async (base: any) => ({ ...base, extra: true })),
+      );
+      const result = await membrane.diffuse({ name: 'test' });
+
+      expect(result).toEqual({ name: 'test', extra: true });
+    });
+  });
+
+  describe('.objectReplace()', () => {
+    it('should return an ObjectReplaceMembrane instance', () => {
+      const membrane = Membrane.objectReplace(
+        jest.fn(async (base: any) => base),
+      );
+
+      expect(membrane).toBeInstanceOf(ObjectReplaceMembrane);
+    });
+
+    it('should diffuse correctly', async () => {
+      const membrane = Membrane.objectReplace(
+        jest.fn(async (base: any) => ({ ...base, extra: true })),
       );
       const result = await membrane.diffuse({ name: 'test' });
 
@@ -37,7 +49,7 @@ describe('Membrane factory', () => {
   describe('.collection()', () => {
     it('should return a CollectionMembrane instance', () => {
       const membrane = Membrane.collection(
-        cb(async (base: any) => base),
+        jest.fn(async (base: any) => base),
         'overwrite',
       );
 
@@ -46,7 +58,7 @@ describe('Membrane factory', () => {
 
     it('should diffuse correctly', async () => {
       const membrane = Membrane.collection(
-        cb(async () => [{ id: 3 }]),
+        jest.fn(async () => [{ id: 3 }]),
         'append',
       );
       const result = await membrane.diffuse([{ id: 1 }, { id: 2 }]);
@@ -57,9 +69,8 @@ describe('Membrane factory', () => {
 
   describe('.sequence()', () => {
     it('should return a SequenceMembrane instance', () => {
-      const first = new ObjectMembrane(
-        cb(async (base: any) => base),
-        'overwrite',
+      const first = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
       );
       const membrane = Membrane.sequence(first);
 
@@ -67,13 +78,11 @@ describe('Membrane factory', () => {
     });
 
     it('should sequence multiple membranes', async () => {
-      const first = Membrane.object(
-        cb(async (base: any) => ({ ...base, first: true })),
-        'overwrite',
+      const first = Membrane.objectReplace(
+        jest.fn(async (base: any) => ({ ...base, first: true })),
       );
-      const second = Membrane.object(
-        cb(async (base: any) => ({ ...base, second: true })),
-        'overwrite',
+      const second = Membrane.objectReplace(
+        jest.fn(async (base: any) => ({ ...base, second: true })),
       );
 
       const seq = Membrane.sequence(first, second);
@@ -86,7 +95,7 @@ describe('Membrane factory', () => {
   describe('.objectProjection()', () => {
     it('should return an ObjectProjectionMembrane instance', () => {
       const membrane = Membrane.objectProjection(
-        cb(async (base: any) => ({ id: base.id })),
+        jest.fn(async (base: any) => ({ id: base.id })),
       );
 
       expect(membrane).toBeInstanceOf(ObjectProjectionMembrane);
@@ -94,7 +103,7 @@ describe('Membrane factory', () => {
 
     it('should diffuse correctly', async () => {
       const membrane = Membrane.objectProjection(
-        cb(async (base: any) => ({ id: base.id })),
+        jest.fn(async (base: any) => ({ id: base.id })),
       );
       const result = await membrane.diffuse({
         id: '1',
@@ -108,19 +117,20 @@ describe('Membrane factory', () => {
 
   describe('.proxy()', () => {
     it('should return a ProxyMembrane instance', () => {
-      const membrane = Membrane.proxy(cb(async (base: any) => base));
+      const membrane = Membrane.proxy(jest.fn(async (base: any) => base));
 
       expect(membrane).toBeInstanceOf(ProxyMembrane);
     });
 
     it('should diffuse correctly', async () => {
-      const membrane = Membrane.proxy(
-        cb(async (base: any) => ({ ...base, extra: true })),
-      );
+      const membrane = Membrane.proxy<
+        { name: string },
+        { name: string; extra: boolean }
+      >(jest.fn(async (base: { name: string }) => ({ ...base, extra: true })));
       const result = await membrane.diffuse({ name: 'test' });
 
-      expect((result as any).name).toBe('test');
-      expect((result as any).extra).toBe(true);
+      expect(result.name).toBe('test');
+      expect(result.extra).toBe(true);
     });
   });
 
@@ -143,14 +153,14 @@ describe('Membrane factory', () => {
 
   describe('.stream()', () => {
     it('should return a StreamMembrane instance', () => {
-      const membrane = Membrane.stream(cb(async (base: any) => base));
+      const membrane = Membrane.stream(jest.fn(async (base: any) => base));
 
       expect(membrane).toBeInstanceOf(StreamMembrane);
     });
 
     it('should diffuse correctly', async () => {
       const membrane = Membrane.stream(
-        cb(async (base: any) => ({ ...base, extra: true })),
+        jest.fn(async (base: any) => ({ ...base, extra: true })),
       );
 
       async function* source() {
@@ -173,9 +183,8 @@ describe('Membrane factory', () => {
 
   describe('.nullable()', () => {
     it('should return a NullableMembrane instance', () => {
-      const inner = new ObjectMembrane(
-        cb(async (base: any) => base),
-        'overwrite',
+      const inner = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
       );
       const membrane = Membrane.nullable(inner);
 

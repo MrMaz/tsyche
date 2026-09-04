@@ -12,11 +12,11 @@ import {
  */
 export class ObjectProjectionMembrane<
   TBase extends object,
-  TPermeate = unknown,
+  TPermeate extends object = PlainLiteralObject,
   TAmbient extends PlainLiteralObject = PlainLiteralObject,
 > implements IMembrane<TBase, TPermeate, TAmbient> {
   constructor(
-    private readonly callback: PermeateCallback<TPermeate, TAmbient>,
+    private readonly callback: PermeateCallback<TBase, TPermeate, TAmbient>,
     public readonly strategy: ObjectMergeStrategy = 'preserve',
   ) {}
 

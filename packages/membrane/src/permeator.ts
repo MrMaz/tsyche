@@ -12,24 +12,26 @@ import { MutablePermeator } from './permeators/mutable-permeator';
 export class Permeator {
   /**
    * Creates a MutablePermeator wiring input and output membranes into a pipeline.
-   * `TResult` is inferred from the output membrane — when the output is
-   * a `NullableMembrane`, the return type includes `| null`.
+   * `TScoped` (what the callback receives) and `TResult` (what `permeate()`
+   * resolves to) are both inferred from the input/output membranes' own
+   * `diffuse()` return types — when the output is a `NullableMembrane`,
+   * `TResult` includes `| null`.
    */
   static mutable<
     TInput,
     TOutput,
-    TPermeateIn = unknown,
+    TScoped = TInput,
     TPermeateOut = unknown,
     TAmbient extends PlainLiteralObject = PlainLiteralObject,
     TResult = TOutput & TPermeateOut,
   >(
-    input: IMembrane<TInput, TPermeateIn, TAmbient>,
+    input: IMembrane<TInput, unknown, TAmbient, TScoped>,
     output: IMembrane<TOutput, TPermeateOut, TAmbient, TResult>,
-    options?: PermeatorOptions,
+    options?: PermeatorOptions<TAmbient>,
   ): MutablePermeator<
     TInput,
     TOutput,
-    TPermeateIn,
+    TScoped,
     TPermeateOut,
     TAmbient,
     TResult
@@ -44,18 +46,18 @@ export class Permeator {
   static immutable<
     TInput,
     TOutput,
-    TPermeateIn = unknown,
+    TScoped = TInput,
     TPermeateOut = unknown,
     TAmbient extends PlainLiteralObject = PlainLiteralObject,
     TResult = TOutput & TPermeateOut,
   >(
-    input: IMembrane<TInput, TPermeateIn, TAmbient>,
+    input: IMembrane<TInput, unknown, TAmbient, TScoped>,
     output: IMembrane<TOutput, TPermeateOut, TAmbient, TResult>,
-    options?: PermeatorOptions,
+    options?: PermeatorOptions<TAmbient>,
   ): ImmutablePermeator<
     TInput,
     TOutput,
-    TPermeateIn,
+    TScoped,
     TPermeateOut,
     TAmbient,
     TResult

@@ -20,7 +20,7 @@ export class StreamMembrane<
   TAmbient
 > {
   constructor(
-    private readonly callback: PermeateCallback<TPermeate, TAmbient>,
+    private readonly callback: PermeateCallback<TItem, TPermeate, TAmbient>,
     public readonly strategy: StreamMergeStrategy = 'preserve',
   ) {}
 

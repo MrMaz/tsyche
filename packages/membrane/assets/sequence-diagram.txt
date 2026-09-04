@@ -1,0 +1,39 @@
+%%{init: { 'theme': 'base', 'themeVariables': { 'fontSize': '20px', 'fontFamily': 'arial' }}}%%
+sequenceDiagram
+    participant Caller
+    participant P as [Permeator]
+    participant In as [Input Membrane]
+    participant Cb as [Domain Callback]
+    participant Out as [Output Membrane]
+
+    Caller->>P: permeate(base, callback, ambient)
+
+    opt ImmutablePermeator only
+    Note over P: clone + deep-freeze base<br/>(writes on the frozen clone fail,<br/>base itself is untouched)
+    end
+
+    rect rgb(240, 245, 255)
+    Note right of P: phase = 'input'
+    P->>In: diffuse(base, ambient)
+    In-->>P: scoped
+    end
+
+    rect rgb(245, 245, 245)
+    Note right of P: phase = 'callback'
+    P->>Cb: callback(scoped, ambient)
+    Cb-->>P: result (or null/undefined)
+    end
+
+    rect rgb(240, 245, 255)
+    Note right of P: phase = 'output'
+    P->>Out: diffuse(result, ambient)
+    Out-->>P: final
+    end
+
+    alt MutablePermeator
+        P-->>Caller: RETURN final
+    else ImmutablePermeator
+        P-->>Caller: RETURN original base (unchanged)
+    end
+
+    Note over P: on error at any phase,<br/>onError(error, { phase, ambient }) runs<br/>before the error is rethrown

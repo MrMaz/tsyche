@@ -1,17 +1,13 @@
-import { PermeateCallback } from '../membrane.types';
-import { ObjectMembrane } from '../membranes/object-membrane';
+import { ObjectReplaceMembrane } from '../membranes/object-replace-membrane';
 import { SequenceMembrane } from '../membranes/sequence-membrane';
-
-const cb = (fn: (...args: any[]) => any) =>
-  jest.fn(fn) as unknown as jest.Mock & PermeateCallback;
 
 describe('SequenceMembrane', () => {
   it('should delegate to single membrane', async () => {
-    const callback = cb(async (base: any) => ({
+    const callback = jest.fn(async (base: any) => ({
       ...base,
       step: 1,
     }));
-    const membrane = new ObjectMembrane(callback, 'overwrite');
+    const membrane = new ObjectReplaceMembrane(callback);
 
     const seq = new SequenceMembrane(membrane, []);
     const result = await seq.diffuse({ name: 'test' });
@@ -20,13 +16,11 @@ describe('SequenceMembrane', () => {
   });
 
   it('should run membranes left-to-right, piping output', async () => {
-    const first = new ObjectMembrane(
-      cb(async (base: any) => ({ ...base, first: true })),
-      'overwrite',
+    const first = new ObjectReplaceMembrane(
+      jest.fn(async (base: any) => ({ ...base, first: true })),
     );
-    const second = new ObjectMembrane(
-      cb(async (base: any) => ({ ...base, second: true })),
-      'overwrite',
+    const second = new ObjectReplaceMembrane(
+      jest.fn(async (base: any) => ({ ...base, second: true })),
     );
 
     const seq = new SequenceMembrane(first, [second]);
@@ -37,9 +31,8 @@ describe('SequenceMembrane', () => {
 
   describe('nullish resolution', () => {
     it('should delegate nullish to first membrane', () => {
-      const first = new ObjectMembrane(
-        cb(async (base: any) => base),
-        'overwrite',
+      const first = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
       );
 
       const seq = new SequenceMembrane(first, []);
@@ -49,9 +42,8 @@ describe('SequenceMembrane', () => {
     });
 
     it('should resolve null base through first membrane in diffuse', async () => {
-      const first = new ObjectMembrane(
-        cb(async (base: any) => ({ ...base, step: 1 })),
-        'overwrite',
+      const first = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => ({ ...base, step: 1 })),
       );
 
       const seq = new SequenceMembrane(first, []);
@@ -62,11 +54,11 @@ describe('SequenceMembrane', () => {
   });
 
   it('should thread ambient through all membranes', async () => {
-    const cb1 = cb(async (base: any) => base);
-    const cb2 = cb(async (base: any) => base);
+    const cb1 = jest.fn(async (base: any) => base);
+    const cb2 = jest.fn(async (base: any) => base);
 
-    const seq = new SequenceMembrane(new ObjectMembrane(cb1, 'overwrite'), [
-      new ObjectMembrane(cb2, 'overwrite'),
+    const seq = new SequenceMembrane(new ObjectReplaceMembrane(cb1), [
+      new ObjectReplaceMembrane(cb2),
     ]);
 
     const ambient = { tenant: 'acme' };

@@ -7,6 +7,7 @@ export { MutablePermeator } from './permeators/mutable-permeator';
 export { ImmutablePermeator } from './permeators/immutable-permeator';
 export { CollectionMembrane } from './membranes/collection-membrane';
 export { ObjectMembrane } from './membranes/object-membrane';
+export { ObjectReplaceMembrane } from './membranes/object-replace-membrane';
 export { ObjectProjectionMembrane } from './membranes/object-projection-membrane';
 export { ProxyMembrane } from './membranes/proxy-membrane';
 export { ScalarMembrane } from './membranes/scalar-membrane';
@@ -18,7 +19,10 @@ export { NullableMembrane } from './membranes/nullable-membrane';
 export type {
   PlainLiteralObject,
   PermeateCallback,
+  PassthroughPermeateCallback,
   MembraneErrorHandler,
+  MembraneErrorContext,
+  PermeatePhase,
   PermeatorOptions,
   CollectionMergeStrategy,
   ObjectMergeStrategy,

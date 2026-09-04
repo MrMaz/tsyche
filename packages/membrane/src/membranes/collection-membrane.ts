@@ -16,7 +16,7 @@ export class CollectionMembrane<
   TAmbient extends PlainLiteralObject = PlainLiteralObject,
 > implements IMembrane<TItem[], unknown, TAmbient> {
   constructor(
-    private readonly callback: PermeateCallback<unknown, TAmbient>,
+    private readonly callback: PermeateCallback<TItem[], TItem[], TAmbient>,
     public readonly strategy: CollectionMergeStrategy = 'append',
   ) {}
 

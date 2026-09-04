@@ -1,13 +1,9 @@
-import { PermeateCallback } from '../membrane.types';
 import { CollectionMembrane } from '../membranes/collection-membrane';
-
-const cb = (fn: (...args: any[]) => any) =>
-  jest.fn(fn) as unknown as jest.Mock & PermeateCallback;
 
 describe('CollectionMembrane', () => {
   describe('overwrite strategy', () => {
     it('should replace base at each index with permeate', async () => {
-      const callback = cb(async () => [{ id: 10 }, { id: 20 }]);
+      const callback = jest.fn(async () => [{ id: 10 }, { id: 20 }]);
 
       const membrane = new CollectionMembrane(callback, 'overwrite');
       const result = await membrane.diffuse([{ id: 1 }, { id: 2 }, { id: 3 }]);
@@ -16,7 +12,11 @@ describe('CollectionMembrane', () => {
     });
 
     it('should extend result when permeate is longer than base', async () => {
-      const callback = cb(async () => [{ id: 10 }, { id: 20 }, { id: 30 }]);
+      const callback = jest.fn(async () => [
+        { id: 10 },
+        { id: 20 },
+        { id: 30 },
+      ]);
 
       const membrane = new CollectionMembrane(callback, 'overwrite');
       const result = await membrane.diffuse([{ id: 1 }]);
@@ -25,7 +25,7 @@ describe('CollectionMembrane', () => {
     });
 
     it('should fill remaining from base when permeate is shorter', async () => {
-      const callback = cb(async () => [{ id: 10 }]);
+      const callback = jest.fn(async () => [{ id: 10 }]);
 
       const membrane = new CollectionMembrane(callback, 'overwrite');
       const result = await membrane.diffuse([{ id: 1 }, { id: 2 }, { id: 3 }]);
@@ -35,7 +35,7 @@ describe('CollectionMembrane', () => {
 
     it('should handle sparse permeate array', async () => {
       // eslint-disable-next-line no-sparse-arrays
-      const callback = cb(async () => [, 'b', ,]);
+      const callback = jest.fn(async () => [, 'b', ,]);
 
       const membrane = new CollectionMembrane(callback, 'overwrite');
       const result = await membrane.diffuse(['a', 'x', 'c']);
@@ -46,11 +46,11 @@ describe('CollectionMembrane', () => {
     });
 
     it('should handle sparse base array', async () => {
-      const callback = cb(async () => ['x', 'y', 'z']);
+      const callback = jest.fn(async () => ['x', 'y', 'z']);
 
       const membrane = new CollectionMembrane(callback, 'overwrite');
       // eslint-disable-next-line no-sparse-arrays
-      const result = await membrane.diffuse(['a', , 'c']);
+      const result = await membrane.diffuse(['a', , 'c'] as string[]);
 
       expect(result).toEqual(['x', 'y', 'z']);
     });
@@ -58,7 +58,7 @@ describe('CollectionMembrane', () => {
 
   describe('preserve strategy', () => {
     it('should keep base at each index over permeate', async () => {
-      const callback = cb(async () => [{ id: 10 }, { id: 20 }]);
+      const callback = jest.fn(async () => [{ id: 10 }, { id: 20 }]);
 
       const membrane = new CollectionMembrane(callback, 'preserve');
       const result = await membrane.diffuse([{ id: 1 }, { id: 2 }, { id: 3 }]);
@@ -67,7 +67,11 @@ describe('CollectionMembrane', () => {
     });
 
     it('should fill remaining from permeate when base is shorter', async () => {
-      const callback = cb(async () => [{ id: 10 }, { id: 20 }, { id: 30 }]);
+      const callback = jest.fn(async () => [
+        { id: 10 },
+        { id: 20 },
+        { id: 30 },
+      ]);
 
       const membrane = new CollectionMembrane(callback, 'preserve');
       const result = await membrane.diffuse([{ id: 1 }]);
@@ -76,11 +80,11 @@ describe('CollectionMembrane', () => {
     });
 
     it('should handle sparse base array by filling from permeate', async () => {
-      const callback = cb(async () => ['x', 'y', 'z']);
+      const callback = jest.fn(async () => ['x', 'y', 'z']);
 
       const membrane = new CollectionMembrane(callback, 'preserve');
       // eslint-disable-next-line no-sparse-arrays
-      const result = await membrane.diffuse(['a', , 'c']);
+      const result = await membrane.diffuse(['a', , 'c'] as string[]);
 
       expect(result[0]).toBe('a');
       expect(result[1]).toBe('y');
@@ -90,7 +94,7 @@ describe('CollectionMembrane', () => {
 
   describe('append strategy', () => {
     it('should concatenate permeate onto base', async () => {
-      const callback = cb(async () => [{ id: 3 }]);
+      const callback = jest.fn(async () => [{ id: 3 }]);
 
       const membrane = new CollectionMembrane(callback, 'append');
       const result = await membrane.diffuse([{ id: 1 }, { id: 2 }]);
@@ -101,7 +105,7 @@ describe('CollectionMembrane', () => {
 
   describe('default strategy', () => {
     it('should default to append', async () => {
-      const callback = cb(async () => [{ id: 3 }]);
+      const callback = jest.fn(async () => [{ id: 3 }]);
 
       const membrane = new CollectionMembrane(callback);
       const result = await membrane.diffuse([{ id: 1 }, { id: 2 }]);
@@ -113,7 +117,7 @@ describe('CollectionMembrane', () => {
 
   describe('nullish resolution', () => {
     it('should resolve null base to empty array', async () => {
-      const callback = cb(async () => [{ id: 1 }]);
+      const callback = jest.fn(async () => [{ id: 1 }]);
 
       const membrane = new CollectionMembrane(callback, 'append');
       const result = await membrane.diffuse(null);
@@ -122,7 +126,7 @@ describe('CollectionMembrane', () => {
     });
 
     it('should resolve undefined base to empty array', async () => {
-      const callback = cb(async () => [{ id: 1 }]);
+      const callback = jest.fn(async () => [{ id: 1 }]);
 
       const membrane = new CollectionMembrane(callback, 'append');
       const result = await membrane.diffuse(undefined);
@@ -131,13 +135,15 @@ describe('CollectionMembrane', () => {
     });
 
     it('should pass non-null base through unchanged', () => {
-      const membrane = new CollectionMembrane(cb(async (base: any) => base));
+      const membrane = new CollectionMembrane(
+        jest.fn(async (base: any) => base),
+      );
 
       expect(membrane.nullish([1, 2])).toEqual([1, 2]);
     });
 
     it('should overwrite null base with callback result', async () => {
-      const callback = cb(async () => [{ id: 99 }]);
+      const callback = jest.fn(async () => [{ id: 99 }]);
 
       const membrane = new CollectionMembrane(callback, 'overwrite');
       const result = await membrane.diffuse(null);
@@ -148,7 +154,7 @@ describe('CollectionMembrane', () => {
 
   describe('ambient threading', () => {
     it('should pass ambient to callback when provided', async () => {
-      const callback = cb(async (base: any) => base);
+      const callback = jest.fn(async (base: any) => base);
 
       const membrane = new CollectionMembrane(callback, 'overwrite');
       const ambient = { tenant: 'acme' };
@@ -158,7 +164,7 @@ describe('CollectionMembrane', () => {
     });
 
     it('should pass undefined ambient when not provided', async () => {
-      const callback = cb(async (base: any) => base);
+      const callback = jest.fn(async (base: any) => base);
 
       const membrane = new CollectionMembrane(callback, 'overwrite');
       await membrane.diffuse([1, 2]);

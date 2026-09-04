@@ -1,31 +1,25 @@
-import { PermeateCallback } from '../membrane.types';
 import { CollectionMembrane } from '../membranes/collection-membrane';
-import { ObjectMembrane } from '../membranes/object-membrane';
+import { ObjectReplaceMembrane } from '../membranes/object-replace-membrane';
 import { ScalarMembrane } from '../membranes/scalar-membrane';
 import { SequenceMembrane } from '../membranes/sequence-membrane';
 import { MutablePermeator } from '../permeators/mutable-permeator';
-
-const cb = (fn: (...args: any[]) => any) =>
-  jest.fn(fn) as unknown as jest.Mock & PermeateCallback;
 
 describe('MutablePermeator', () => {
   it('should run before → callback → after pipeline', async () => {
     const order: string[] = [];
 
-    const before = new ObjectMembrane(
-      cb(async (base: any) => {
+    const before = new ObjectReplaceMembrane(
+      jest.fn(async (base: any) => {
         order.push('before');
         return { ...base, enhanced: true };
       }),
-      'overwrite',
     );
 
-    const after = new ObjectMembrane(
-      cb(async (base: any) => {
+    const after = new ObjectReplaceMembrane(
+      jest.fn(async (base: any) => {
         order.push('after');
         return { ...base, postProcessed: true };
       }),
-      'overwrite',
     );
 
     const composed = new MutablePermeator(before, after);
@@ -48,13 +42,12 @@ describe('MutablePermeator', () => {
   });
 
   it('should support mixed membrane types (Object before, Collection after)', async () => {
-    const before = new ObjectMembrane(
-      cb(async (base: any) => base),
-      'overwrite',
+    const before = new ObjectReplaceMembrane(
+      jest.fn(async (base: any) => base),
     );
 
     const after = new CollectionMembrane(
-      cb(async (base: any) => base),
+      jest.fn(async (base: any) => base),
       'overwrite',
     );
 
@@ -70,22 +63,19 @@ describe('MutablePermeator', () => {
 
   it('should support sequenced membranes as before/after inputs', async () => {
     const beforeSeq = new SequenceMembrane(
-      new ObjectMembrane(
-        cb(async (base: any) => ({ ...base, step1: true })),
-        'overwrite',
+      new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => ({ ...base, step1: true })),
       ),
       [
-        new ObjectMembrane(
-          cb(async (base: any) => ({ ...base, step2: true })),
-          'overwrite',
+        new ObjectReplaceMembrane(
+          jest.fn(async (base: any) => ({ ...base, step2: true })),
         ),
       ],
     );
 
     const afterSeq = new SequenceMembrane(
-      new ObjectMembrane(
-        cb(async (base: any) => ({ ...base, post1: true })),
-        'overwrite',
+      new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => ({ ...base, post1: true })),
       ),
       [],
     );
@@ -111,16 +101,14 @@ describe('MutablePermeator', () => {
 
   describe('error handling', () => {
     it('should call onError handler on before-phase error', async () => {
-      const before = new ObjectMembrane(
-        cb(async () => {
+      const before = new ObjectReplaceMembrane(
+        jest.fn(async () => {
           throw new Error('before failed');
         }),
-        'overwrite',
       );
 
-      const after = new ObjectMembrane(
-        cb(async (base: any) => base),
-        'overwrite',
+      const after = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
       );
 
       class CustomError extends Error {
@@ -141,14 +129,12 @@ describe('MutablePermeator', () => {
     });
 
     it('should call onError handler on callback error', async () => {
-      const before = new ObjectMembrane(
-        cb(async (base: any) => base),
-        'overwrite',
+      const before = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
       );
 
-      const after = new ObjectMembrane(
-        cb(async (base: any) => base),
-        'overwrite',
+      const after = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
       );
 
       const onError = jest.fn((error: unknown): never => {
@@ -167,16 +153,14 @@ describe('MutablePermeator', () => {
     });
 
     it('should rethrow error as-is when no onError provided', async () => {
-      const before = new ObjectMembrane(
-        cb(async () => {
+      const before = new ObjectReplaceMembrane(
+        jest.fn(async () => {
           throw new Error('raw error');
         }),
-        'overwrite',
       );
 
-      const after = new ObjectMembrane(
-        cb(async (base: any) => base),
-        'overwrite',
+      const after = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
       );
 
       const composed = new MutablePermeator(before, after);
@@ -184,6 +168,86 @@ describe('MutablePermeator', () => {
       await expect(
         composed.permeate({ name: 'input' }, async (scoped) => scoped),
       ).rejects.toThrow('raw error');
+    });
+
+    it('should pass phase and ambient to onError', async () => {
+      const input = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
+      );
+      const output = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
+      );
+      const onError = jest.fn((error: unknown) => {
+        throw error;
+      });
+      const permeator = new MutablePermeator(input, output, { onError });
+      const ambient = { tenant: 'acme' };
+      const failure = new Error('db connection lost');
+
+      await expect(
+        permeator.permeate(
+          { name: 'input' },
+          async () => {
+            throw failure;
+          },
+          ambient,
+        ),
+      ).rejects.toThrow(failure);
+
+      expect(onError).toHaveBeenCalledWith(failure, {
+        phase: 'callback',
+        ambient,
+      });
+    });
+
+    it('should report the input phase when the input membrane throws', async () => {
+      const failure = new Error('input membrane failed');
+      const input = new ObjectReplaceMembrane(
+        jest.fn(async () => {
+          throw failure;
+        }),
+      );
+      const output = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
+      );
+      const onError = jest.fn((error: unknown) => {
+        throw error;
+      });
+      const permeator = new MutablePermeator(input, output, { onError });
+
+      await expect(
+        permeator.permeate({ name: 'input' }, async (scoped) => scoped),
+      ).rejects.toThrow(failure);
+
+      expect(onError).toHaveBeenCalledWith(failure, {
+        phase: 'input',
+        ambient: undefined,
+      });
+    });
+
+    it('should report the output phase when the output membrane throws', async () => {
+      const failure = new Error('output membrane failed');
+      const input = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
+      );
+      const output = new ObjectReplaceMembrane(
+        jest.fn(async () => {
+          throw failure;
+        }),
+      );
+      const onError = jest.fn((error: unknown) => {
+        throw error;
+      });
+      const permeator = new MutablePermeator(input, output, { onError });
+
+      await expect(
+        permeator.permeate({ name: 'input' }, async (scoped) => scoped),
+      ).rejects.toThrow(failure);
+
+      expect(onError).toHaveBeenCalledWith(failure, {
+        phase: 'output',
+        ambient: undefined,
+      });
     });
   });
 
@@ -205,13 +269,11 @@ describe('MutablePermeator', () => {
     });
 
     it('should not apply scalar logic to object base', async () => {
-      const before = new ObjectMembrane(
-        cb(async (base: any) => ({ ...base, added: true })),
-        'overwrite',
+      const before = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => ({ ...base, added: true })),
       );
-      const after = new ObjectMembrane(
-        cb(async (base: any) => base),
-        'overwrite',
+      const after = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
       );
 
       const composed = new MutablePermeator(before, after);
@@ -227,13 +289,11 @@ describe('MutablePermeator', () => {
 
   describe('nullish callback result', () => {
     it('should handle null callback result via output membrane nullish resolution', async () => {
-      const before = new ObjectMembrane(
-        cb(async (base: any) => base),
-        'overwrite',
+      const before = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
       );
-      const after = new ObjectMembrane(
-        cb(async (base: any) => ({ ...base, postProcessed: true })),
-        'overwrite',
+      const after = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => ({ ...base, postProcessed: true })),
       );
 
       const composed = new MutablePermeator(before, after);
@@ -243,13 +303,11 @@ describe('MutablePermeator', () => {
     });
 
     it('should handle undefined callback result via output membrane nullish resolution', async () => {
-      const before = new ObjectMembrane(
-        cb(async (base: any) => base),
-        'overwrite',
+      const before = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
       );
-      const after = new ObjectMembrane(
-        cb(async (base: any) => ({ ...base, postProcessed: true })),
-        'overwrite',
+      const after = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => ({ ...base, postProcessed: true })),
       );
 
       const composed = new MutablePermeator(before, after);
@@ -264,12 +322,12 @@ describe('MutablePermeator', () => {
 
   describe('ambient threading', () => {
     it('should thread ambient through before and after', async () => {
-      const beforeCb = cb(async (base: any) => base);
-      const afterCb = cb(async (base: any) => base);
+      const beforeCb = jest.fn(async (base: any) => base);
+      const afterCb = jest.fn(async (base: any) => base);
 
       const composed = new MutablePermeator(
-        new ObjectMembrane(beforeCb, 'overwrite'),
-        new ObjectMembrane(afterCb, 'overwrite'),
+        new ObjectReplaceMembrane(beforeCb),
+        new ObjectReplaceMembrane(afterCb),
       );
 
       const ambient = { tenant: 'acme' };
@@ -282,6 +340,22 @@ describe('MutablePermeator', () => {
 
       expect(beforeCb).toHaveBeenCalledWith({ name: 'input' }, ambient);
       expect(afterCb).toHaveBeenCalledWith({ name: 'input' }, ambient);
+    });
+
+    it("should pass ambient as the domain callback's second argument", async () => {
+      const input = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
+      );
+      const output = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
+      );
+      const permeator = new MutablePermeator(input, output);
+      const ambient = { tenant: 'acme', correlationId: 'abc-123' };
+      const domainCallback = jest.fn(async (scoped: any) => scoped);
+
+      await permeator.permeate({ name: 'input' }, domainCallback, ambient);
+
+      expect(domainCallback).toHaveBeenCalledWith({ name: 'input' }, ambient);
     });
   });
 });

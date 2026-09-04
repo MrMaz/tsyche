@@ -1,4 +1,8 @@
-import { PlainLiteralObject, IMembrane } from '../membrane.types';
+import {
+  PlainLiteralObject,
+  PermeateCallback,
+  IMembrane,
+} from '../membrane.types';
 
 /**
  * Primitive membrane for string, number, or boolean values.
@@ -10,10 +14,7 @@ export class ScalarMembrane<
   TAmbient extends PlainLiteralObject = PlainLiteralObject,
 > implements IMembrane<TBase, TPermeate, TAmbient> {
   constructor(
-    private readonly callback: (
-      base: TBase,
-      ambient?: TAmbient,
-    ) => Promise<TPermeate>,
+    private readonly callback: PermeateCallback<TBase, TPermeate, TAmbient>,
   ) {}
 
   nullish(value: TBase | null | undefined): TBase {

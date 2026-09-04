@@ -1,23 +1,15 @@
-import { PermeateCallback } from '../membrane.types';
 import { CollectionMembrane } from '../membranes/collection-membrane';
-import { ObjectMembrane } from '../membranes/object-membrane';
 import { ObjectProjectionMembrane } from '../membranes/object-projection-membrane';
+import { ObjectReplaceMembrane } from '../membranes/object-replace-membrane';
 import { ScalarMembrane } from '../membranes/scalar-membrane';
 import { ImmutablePermeator } from '../permeators/immutable-permeator';
 
-const cb = (fn: (...args: any[]) => any) =>
-  jest.fn(fn) as unknown as jest.Mock & PermeateCallback;
-
 describe('ImmutablePermeator', () => {
   it('should return original base for object permeator', async () => {
-    const before = new ObjectMembrane(
-      cb(async (base: any) => ({ ...base, added: true })),
-      'overwrite',
+    const before = new ObjectReplaceMembrane(
+      jest.fn(async (base: any) => ({ ...base, added: true })),
     );
-    const after = new ObjectMembrane(
-      cb(async (base: any) => base),
-      'overwrite',
-    );
+    const after = new ObjectReplaceMembrane(jest.fn(async (base: any) => base));
 
     const composed = new ImmutablePermeator(before, after);
     const original = { name: 'Alice' };
@@ -32,11 +24,11 @@ describe('ImmutablePermeator', () => {
 
   it('should return original base for collection permeator', async () => {
     const before = new CollectionMembrane(
-      cb(async () => [{ id: 99 }]),
+      jest.fn(async () => [{ id: 99 }]),
       'overwrite',
     );
     const after = new CollectionMembrane(
-      cb(async (base: any) => base),
+      jest.fn(async (base: any) => base),
       'overwrite',
     );
 
@@ -84,15 +76,14 @@ describe('ImmutablePermeator', () => {
   describe('domain aggregate protection', () => {
     it('should hide sensitive fields from callback via projection', async () => {
       const before = new ObjectProjectionMembrane(
-        cb(async (base: any) => ({
+        jest.fn(async (base: any) => ({
           id: base.id,
           name: base.name,
           email: base.email,
         })),
       );
-      const after = new ObjectMembrane(
-        cb(async (base: any) => base),
-        'overwrite',
+      const after = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
       );
 
       const composed = new ImmutablePermeator(before, after);
@@ -123,15 +114,13 @@ describe('ImmutablePermeator', () => {
 
   describe('error handling', () => {
     it('should delegate onError to inner permeator', async () => {
-      const before = new ObjectMembrane(
-        cb(async () => {
+      const before = new ObjectReplaceMembrane(
+        jest.fn(async () => {
           throw new Error('before failed');
         }),
-        'overwrite',
       );
-      const after = new ObjectMembrane(
-        cb(async (base: any) => base),
-        'overwrite',
+      const after = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
       );
 
       const onError = jest.fn((error: unknown): never => {
@@ -145,6 +134,155 @@ describe('ImmutablePermeator', () => {
       ).rejects.toThrow('before failed');
 
       expect(onError).toHaveBeenCalled();
+    });
+  });
+
+  describe('mutation protection (frozenClone)', () => {
+    it('should give the callback a clone, isolated from base at every depth', async () => {
+      const input = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
+      );
+      const output = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
+      );
+      const permeator = new ImmutablePermeator(input, output);
+      const aggregate = { id: '1', total: 100, nested: { flag: false } };
+
+      await permeator.permeate(aggregate, async (scoped: any) => {
+        expect(scoped).not.toBe(aggregate);
+        expect(scoped.nested).not.toBe(aggregate.nested);
+        return scoped;
+      });
+    });
+
+    it('should never freeze base, and leave the caller free to mutate it afterward', async () => {
+      const input = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
+      );
+      const output = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
+      );
+      const permeator = new ImmutablePermeator(input, output);
+      const aggregate: any = { id: '1', total: 100, tags: ['a'] };
+
+      await permeator.permeate(aggregate, async (scoped: any) => scoped);
+
+      expect(Object.isFrozen(aggregate)).toBe(false);
+      expect(Object.isFrozen(aggregate.tags)).toBe(false);
+
+      aggregate.total = 200;
+      aggregate.tags.push('b');
+
+      expect(aggregate.total).toBe(200);
+      expect(aggregate.tags).toEqual(['a', 'b']);
+    });
+
+    it('should freeze the clone the callback receives, so top-level writes throw', async () => {
+      const input = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
+      );
+      const output = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
+      );
+      const permeator = new ImmutablePermeator(input, output);
+      const aggregate = { id: '1', total: 100 };
+
+      await permeator.permeate(aggregate, async (scoped: any) => {
+        expect(() => {
+          scoped.total = 999;
+        }).toThrow(TypeError);
+        return scoped;
+      });
+
+      expect(aggregate.total).toBe(100);
+    });
+
+    it('should handle a cyclic base without recursing forever', async () => {
+      const input = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
+      );
+      const output = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
+      );
+      const permeator = new ImmutablePermeator(input, output);
+      const aggregate: any = { name: 'parent' };
+      aggregate.self = aggregate;
+
+      await permeator.permeate(aggregate, async (scoped: any) => {
+        expect(scoped.self).toBe(scoped);
+        expect(scoped).not.toBe(aggregate);
+        return scoped;
+      });
+
+      expect(aggregate.self).toBe(aggregate);
+    });
+
+    it('should clone and freeze a shallow-frozen input all the way down', async () => {
+      const input = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
+      );
+      const output = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
+      );
+      const permeator = new ImmutablePermeator(input, output);
+      const aggregate = { id: '1', child: { flag: false } };
+      Object.freeze(aggregate);
+
+      await permeator.permeate(aggregate, async (scoped: any) => {
+        expect(Object.isFrozen(scoped.child)).toBe(true);
+        expect(() => {
+          scoped.child.flag = true;
+        }).toThrow(TypeError);
+        return scoped;
+      });
+    });
+
+    it('should clone and freeze a null-prototype input, preserving its prototype', async () => {
+      const input = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
+      );
+      const output = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
+      );
+      const permeator = new ImmutablePermeator(input, output);
+      const aggregate = Object.assign(Object.create(null), { flag: false });
+
+      await permeator.permeate(aggregate, async (scoped: any) => {
+        expect(Object.getPrototypeOf(scoped)).toBeNull();
+        expect(Object.isFrozen(scoped)).toBe(true);
+        expect(() => {
+          scoped.flag = true;
+        }).toThrow(TypeError);
+        return scoped;
+      });
+
+      expect(Object.isFrozen(aggregate)).toBe(false);
+    });
+
+    it('should pass a class instance / Date / Map reachable from base through unfrozen and uncloned', async () => {
+      class Money {
+        constructor(public cents: number) {}
+      }
+      const input = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
+      );
+      const output = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
+      );
+      const permeator = new ImmutablePermeator(input, output);
+      const price = new Money(500);
+      const createdAt = new Date('2024-01-01');
+      const aggregate = { id: '1', price, createdAt };
+
+      await permeator.permeate(aggregate, async (scoped: any) => {
+        expect(scoped.price).toBe(price);
+        expect(scoped.createdAt).toBe(createdAt);
+        expect(Object.isFrozen(price)).toBe(false);
+        scoped.price.cents = 999;
+        return scoped;
+      });
+
+      expect(price.cents).toBe(999);
     });
   });
 });

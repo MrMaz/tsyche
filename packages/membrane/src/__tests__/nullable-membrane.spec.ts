@@ -1,20 +1,16 @@
-import { PermeateCallback } from '../membrane.types';
 import { CollectionMembrane } from '../membranes/collection-membrane';
 import { NullableMembrane } from '../membranes/nullable-membrane';
 import { ObjectMembrane } from '../membranes/object-membrane';
+import { ObjectReplaceMembrane } from '../membranes/object-replace-membrane';
 import { ScalarMembrane } from '../membranes/scalar-membrane';
 import { StreamMembrane } from '../membranes/stream-membrane';
 import { MutablePermeator } from '../permeators/mutable-permeator';
 
-const cb = (fn: (...args: any[]) => any) =>
-  jest.fn(fn) as unknown as jest.Mock & PermeateCallback;
-
 describe('NullableMembrane', () => {
   describe('object membrane', () => {
     it('should return null when base is null and callback does not augment', async () => {
-      const inner = new ObjectMembrane(
-        cb(async (base: any) => base),
-        'overwrite',
+      const inner = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
       );
       const nullable = new NullableMembrane(inner);
 
@@ -24,9 +20,8 @@ describe('NullableMembrane', () => {
     });
 
     it('should return enriched result when base is null and callback augments', async () => {
-      const inner = new ObjectMembrane(
-        cb(async (base: any) => ({ ...base, added: true })),
-        'overwrite',
+      const inner = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => ({ ...base, added: true })),
       );
       const nullable = new NullableMembrane(inner);
 
@@ -36,9 +31,8 @@ describe('NullableMembrane', () => {
     });
 
     it('should return null when base is undefined and callback does not augment', async () => {
-      const inner = new ObjectMembrane(
-        cb(async (base: any) => base),
-        'overwrite',
+      const inner = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
       );
       const nullable = new NullableMembrane(inner);
 
@@ -48,9 +42,8 @@ describe('NullableMembrane', () => {
     });
 
     it('should delegate to inner when base is non-null', async () => {
-      const inner = new ObjectMembrane(
-        cb(async (base: any) => ({ ...base, extra: true })),
-        'overwrite',
+      const inner = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => ({ ...base, extra: true })),
       );
       const nullable = new NullableMembrane(inner);
 
@@ -59,8 +52,10 @@ describe('NullableMembrane', () => {
       expect(result).toEqual({ name: 'Alice', extra: true });
     });
 
-    it('should return enriched result with preserve strategy', async () => {
-      const inner = new ObjectMembrane(cb(async () => ({ enriched: true })));
+    it('should return enriched result from the wrapped membrane', async () => {
+      const inner = new ObjectMembrane(
+        jest.fn(async () => ({ enriched: true })),
+      );
       const nullable = new NullableMembrane(inner);
 
       const result = await nullable.diffuse(null);
@@ -72,7 +67,7 @@ describe('NullableMembrane', () => {
   describe('collection membrane', () => {
     it('should return null when base is null and callback produces empty array', async () => {
       const inner = new CollectionMembrane(
-        cb(async () => []),
+        jest.fn(async () => []),
         'append',
       );
       const nullable = new NullableMembrane(inner);
@@ -84,7 +79,7 @@ describe('NullableMembrane', () => {
 
     it('should return array when base is null and callback produces items', async () => {
       const inner = new CollectionMembrane(
-        cb(async () => [{ id: 1 }]),
+        jest.fn(async () => [{ id: 1 }]),
         'append',
       );
       const nullable = new NullableMembrane(inner);
@@ -97,7 +92,7 @@ describe('NullableMembrane', () => {
 
   describe('stream membrane', () => {
     it('should treat async iterable result as non-empty even from null base', async () => {
-      const inner = new StreamMembrane(cb(async (chunk: any) => chunk));
+      const inner = new StreamMembrane(jest.fn(async (chunk: any) => chunk));
       const nullable = new NullableMembrane(inner);
 
       const result = await nullable.diffuse(null);
@@ -117,7 +112,7 @@ describe('NullableMembrane', () => {
     });
 
     it('should treat primitive result as non-empty', async () => {
-      const inner = new ScalarMembrane(async () => 42 as unknown as number);
+      const inner = new ScalarMembrane(async () => 42);
       const nullable = new NullableMembrane(inner);
 
       const result = await nullable.diffuse(null);
@@ -128,9 +123,8 @@ describe('NullableMembrane', () => {
 
   describe('nullish()', () => {
     it('should delegate to inner membrane', () => {
-      const inner = new ObjectMembrane(
-        cb(async (base: any) => base),
-        'overwrite',
+      const inner = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
       );
       const nullable = new NullableMembrane(inner);
 
@@ -142,15 +136,11 @@ describe('NullableMembrane', () => {
 
   describe('as Permeator output', () => {
     it('should return null when callback returns null and output does not augment', async () => {
-      const input = new ObjectMembrane(
-        cb(async (base: any) => base),
-        'overwrite',
+      const input = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
       );
       const output = new NullableMembrane(
-        new ObjectMembrane(
-          cb(async (base: any) => base),
-          'overwrite',
-        ),
+        new ObjectReplaceMembrane(jest.fn(async (base: any) => base)),
       );
 
       const permeator = new MutablePermeator(input, output);
@@ -160,14 +150,12 @@ describe('NullableMembrane', () => {
     });
 
     it('should return enriched result when callback returns null but output augments', async () => {
-      const input = new ObjectMembrane(
-        cb(async (base: any) => base),
-        'overwrite',
+      const input = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
       );
       const output = new NullableMembrane(
-        new ObjectMembrane(
-          cb(async (base: any) => ({ ...base, notFound: true })),
-          'overwrite',
+        new ObjectReplaceMembrane(
+          jest.fn(async (base: any) => ({ ...base, notFound: true })),
         ),
       );
 
@@ -178,14 +166,12 @@ describe('NullableMembrane', () => {
     });
 
     it('should return normal result when callback returns non-null', async () => {
-      const input = new ObjectMembrane(
-        cb(async (base: any) => base),
-        'overwrite',
+      const input = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
       );
       const output = new NullableMembrane(
-        new ObjectMembrane(
-          cb(async (base: any) => ({ ...base, post: true })),
-          'overwrite',
+        new ObjectReplaceMembrane(
+          jest.fn(async (base: any) => ({ ...base, post: true })),
         ),
       );
 
@@ -199,15 +185,11 @@ describe('NullableMembrane', () => {
     });
 
     it('should return null when callback returns undefined and output does not augment', async () => {
-      const input = new ObjectMembrane(
-        cb(async (base: any) => base),
-        'overwrite',
+      const input = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
       );
       const output = new NullableMembrane(
-        new ObjectMembrane(
-          cb(async (base: any) => base),
-          'overwrite',
-        ),
+        new ObjectReplaceMembrane(jest.fn(async (base: any) => base)),
       );
 
       const permeator = new MutablePermeator(input, output);
@@ -220,15 +202,11 @@ describe('NullableMembrane', () => {
     });
 
     it('should propagate errors through onError handler', async () => {
-      const input = new ObjectMembrane(
-        cb(async (base: any) => base),
-        'overwrite',
+      const input = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
       );
       const output = new NullableMembrane(
-        new ObjectMembrane(
-          cb(async (base: any) => base),
-          'overwrite',
-        ),
+        new ObjectReplaceMembrane(jest.fn(async (base: any) => base)),
       );
 
       const onError = jest.fn((error: unknown): never => {
@@ -247,13 +225,11 @@ describe('NullableMembrane', () => {
     });
 
     it('should thread ambient through the pipeline', async () => {
-      const inputCb = cb(async (base: any) => base);
-      const outputCb = cb(async (base: any) => base);
+      const inputCb = jest.fn(async (base: any) => base);
+      const outputCb = jest.fn(async (base: any) => base);
 
-      const input = new ObjectMembrane(inputCb, 'overwrite');
-      const output = new NullableMembrane(
-        new ObjectMembrane(outputCb, 'overwrite'),
-      );
+      const input = new ObjectReplaceMembrane(inputCb);
+      const output = new NullableMembrane(new ObjectReplaceMembrane(outputCb));
 
       const permeator = new MutablePermeator(input, output);
       const ambient = { tenant: 'acme' };

@@ -1,23 +1,17 @@
 import { Membrane } from '../membrane';
-import { PermeateCallback } from '../membrane.types';
-import { ObjectMembrane } from '../membranes/object-membrane';
+import { ObjectReplaceMembrane } from '../membranes/object-replace-membrane';
 import { Permeator } from '../permeator';
 import { ImmutablePermeator } from '../permeators/immutable-permeator';
 import { MutablePermeator } from '../permeators/mutable-permeator';
 
-const cb = (fn: (...args: any[]) => any) =>
-  jest.fn(fn) as unknown as jest.Mock & PermeateCallback;
-
 describe('Permeator factory', () => {
   describe('.mutable()', () => {
     it('should return a MutablePermeator instance', () => {
-      const before = new ObjectMembrane(
-        cb(async (base: any) => base),
-        'overwrite',
+      const before = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
       );
-      const after = new ObjectMembrane(
-        cb(async (base: any) => base),
-        'overwrite',
+      const after = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
       );
       const permeator = Permeator.mutable(before, after);
 
@@ -25,13 +19,11 @@ describe('Permeator factory', () => {
     });
 
     it('should run the before → callback → after pipeline', async () => {
-      const before = Membrane.object(
-        cb(async (base: any) => ({ ...base, enhanced: true })),
-        'overwrite',
+      const before = Membrane.objectReplace(
+        jest.fn(async (base: any) => ({ ...base, enhanced: true })),
       );
-      const after = Membrane.object(
-        cb(async (base: any) => ({ ...base, post: true })),
-        'overwrite',
+      const after = Membrane.objectReplace(
+        jest.fn(async (base: any) => ({ ...base, post: true })),
       );
 
       const composed = Permeator.mutable(before, after);
@@ -54,13 +46,11 @@ describe('Permeator factory', () => {
 
   describe('.immutable()', () => {
     it('should return an ImmutablePermeator instance', () => {
-      const before = new ObjectMembrane(
-        cb(async (base: any) => base),
-        'overwrite',
+      const before = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
       );
-      const after = new ObjectMembrane(
-        cb(async (base: any) => base),
-        'overwrite',
+      const after = new ObjectReplaceMembrane(
+        jest.fn(async (base: any) => base),
       );
       const permeator = Permeator.immutable(before, after);
 
@@ -68,13 +58,11 @@ describe('Permeator factory', () => {
     });
 
     it('should return original base unchanged', async () => {
-      const before = Membrane.object(
-        cb(async (base: any) => ({ ...base, enhanced: true })),
-        'overwrite',
+      const before = Membrane.objectReplace(
+        jest.fn(async (base: any) => ({ ...base, enhanced: true })),
       );
-      const after = Membrane.object(
-        cb(async (base: any) => ({ ...base, post: true })),
-        'overwrite',
+      const after = Membrane.objectReplace(
+        jest.fn(async (base: any) => ({ ...base, post: true })),
       );
 
       const composed = Permeator.immutable(before, after);

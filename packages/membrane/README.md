@@ -7,16 +7,21 @@ outputs, and protecting domain aggregates without
 polluting the core data model.
 
 Each membrane wraps an async callback that transforms data
-according to a merge strategy (`overwrite`, `preserve`,
-or `append`). Membranes compose into sequences, and a
-Permeator orchestrates the full
-input → callback → output pipeline. Ambient context
-(tenant, correlation ID, request metadata) threads through
-every step without mutation.
+according to a merge strategy (`overwrite`, `preserve`, or
+`append`, depending on the membrane — see
+[Membrane Types](#membrane-types)). `ObjectReplaceMembrane`
+and `ScalarMembrane` don't merge at all: the callback's
+return value replaces base wholesale, by reference for
+`ObjectReplaceMembrane`. Membranes compose into sequences, and a
+Permeator orchestrates the full input → callback → output
+pipeline. Ambient context (tenant, correlation ID, request
+metadata) threads through every step — into every
+membrane's callback _and_ into your own domain callback —
+without mutation.
 
-Seven membrane types cover objects, arrays, scalars,
-projections, proxies, streams, and sequenced chains.
-All are stateless and async-first.
+Eight membrane types cover objects (merged or replaced),
+arrays, scalars, projections, proxies, streams, and
+sequenced chains. All are stateless and async-first.
 
 ![Permeator sequence diagram](https://raw.githubusercontent.com/MrMaz/tsyche/v0.7.0/packages/membrane/assets/sequence-diagram.png)
 
@@ -35,14 +40,23 @@ pnpm add @tsyche/membrane
 ```typescript
 import { Membrane, Permeator } from '@tsyche/membrane';
 
-// Create membranes for input enrichment and output post-processing
-const input = Membrane.object(
-  async (base) => ({ ...base, timestamp: Date.now() }),
-  'overwrite',
-);
+interface UserRequest {
+  userId: string;
+}
+
+// Create membranes for input enrichment and output post-processing.
+// `base` must be annotated — TypeScript can only infer a membrane's
+// base type from an explicitly-typed callback parameter. See
+// "Type Inference" below for why.
+const input = Membrane.object(async (base: UserRequest) => ({
+  ...base,
+  timestamp: Date.now(),
+}));
 const output = Membrane.object(
-  async (base) => ({ ...base, processed: true }),
-  'overwrite',
+  async (base: { userId: string; timestamp: number; user: unknown }) => ({
+    ...base,
+    processed: true,
+  }),
 );
 
 // Wire them into a permeator
@@ -51,10 +65,57 @@ const permeator = Permeator.mutable(input, output);
 const result = await permeator.permeate({ userId: '123' }, async (scoped) => {
   // scoped has { userId: '123', timestamp: ... }
   const user = await fetchUser(scoped.userId);
-  return user;
+  return { ...scoped, user };
 });
-// result has { ...user, processed: true }
+// result has { ...scoped, user, processed: true }
 ```
+
+## Type Inference
+
+`TBase` — a membrane's base type — is a real parameter
+position, not something TypeScript can guess from context.
+It is only inferable when the callback parameter is
+explicitly annotated:
+
+```typescript
+// Infers correctly: TBase = User
+Membrane.object(async (base: User) => ({ ...base, role: 'admin' }));
+
+// Does not infer: `base` has no annotation, and nothing else in the
+// call supplies a type for it, so TBase falls back to `object`.
+Membrane.object(async (base) => ({ ...base, role: 'admin' }));
+```
+
+This isn't a workaround for a bug — it's a fundamental
+limit of TypeScript's inference. A generic parameter that
+appears _only_ in a callback argument's own parameter list
+(a contravariant position) can't be recovered from usage
+inside the callback body; it has to come from an explicit
+annotation on the parameter (`(base: User) => ...`). Every
+example in this README annotates `base` for this reason.
+
+> Supplying `TBase` as an explicit type argument
+> (`Membrane.object<User>(...)`) does **not** work as a
+> substitute — TypeScript has no partial type-argument
+> inference, so `TPermeate` falls back to `unknown` and the
+> result silently loses everything the callback added.
+> Either annotate the parameter, or supply **all** the
+> membrane's type arguments explicitly
+> (`Membrane.object<User, User & { role: string }>(...)`) —
+> partial instantiation is the trap, not explicit
+> instantiation itself.
+
+If you see an error like
+`Property 'userId' does not exist on type 'object & { timestamp: number; }'`,
+that's this fallback happening — go annotate `base` on the
+**input membrane's** callback (a different call site than
+the error), not the one the error points at.
+
+If you need one callback that works across several membrane
+kinds (object, collection, scalar, ...), `PermeateCallback`
+itself can't be that polymorphic — see
+[`PassthroughPermeateCallback`](#types) for a typed way to do
+it with explicit type arguments at each construction site.
 
 ## Concepts
 
@@ -68,22 +129,11 @@ const result = await permeator.permeate({ userId: '123' }, async (scoped) => {
 
 ### ObjectMembrane
 
-Enriches base with callback-produced permeate data.
-Supports `overwrite` and `preserve` strategies.
+Merges base with callback-produced permeate data, base
+fields winning on conflict.
 
 ```typescript
-// overwrite: callback result replaces base
-const membrane = Membrane.object(
-  async (base) => ({ ...base, role: 'admin' }),
-  'overwrite',
-);
-await membrane.diffuse({ name: 'Alice' });
-// => { name: 'Alice', role: 'admin' }
-```
-
-```typescript
-// preserve (default): base fields win on conflict
-const membrane = Membrane.object(async (base) => ({
+const membrane = Membrane.object(async (base: { name: string }) => ({
   ...base,
   name: 'ignored',
   extra: true,
@@ -91,6 +141,52 @@ const membrane = Membrane.object(async (base) => ({
 await membrane.diffuse({ name: 'Alice' });
 // => { name: 'Alice', extra: true }
 ```
+
+The result carries base's prototype — `instanceof` and
+accessors over public fields work — but `Object.assign`
+cannot copy `#private` fields, so a method that touches one
+throws `TypeError`. See
+[Object Results and Prototypes](#object-results-and-prototypes).
+
+With an array-valued base this is a known limitation:
+`length` is a non-enumerable own property, so `Object.assign`
+never copies it, and the result silently behaves like an
+empty array. Use `ObjectReplaceMembrane` for array/tuple
+bases instead.
+
+### ObjectReplaceMembrane
+
+The callback's return value replaces base wholesale, by
+reference — no merge. Use this instead of `Membrane.object`
+when base is an array/tuple or a class instance you need to
+survive intact, or when the callback needs to drop fields
+that a merge would otherwise preserve.
+
+```typescript
+// The callback is fully responsible for the result — nothing from
+// base is merged in automatically.
+const membrane = Membrane.objectReplace(
+  async (base: { name: string; age: number }) => ({ name: base.name }),
+);
+await membrane.diffuse({ name: 'Alice', age: 30 });
+// => { name: 'Alice' } — `age` is gone, not preserved
+```
+
+```typescript
+// Because the callback's return value is used by reference, arrays,
+// tuples, and class instances survive intact — a plain merge would
+// silently break all three.
+const membrane = Membrane.objectReplace(
+  async (base: [rows: { id: number }[], count: number]) => base,
+);
+const result = await membrane.diffuse([[{ id: 1 }, { id: 2 }], 2]);
+const [rows, count] = result; // real destructuring — result is a real array
+```
+
+Because there's no merge, `ObjectReplaceMembrane`'s result
+type is exactly `TPermeate` — not `TBase & TPermeate` like
+every merge-based membrane. An intersection would claim a
+merge happened when it didn't.
 
 ### CollectionMembrane
 
@@ -126,15 +222,29 @@ await membrane.diffuse([{ id: 1 }]);
 Subtractive membrane: merges base and permeate following
 strategy, then returns only keys present in permeate.
 Can subtract base keys and add new ones. Supports
-`overwrite` and `preserve` strategies.
+`overwrite` and `preserve` strategies. Results are always
+plain, prototype-less snapshots — see
+[Object Results and Prototypes](#object-results-and-prototypes).
 
 ```typescript
 // preserve (default): base values win on conflict,
 // only permeate keys returned
-const membrane = Membrane.objectProjection(async (base) => ({
-  id: base.id,
-  email: base.email,
-}));
+//
+// TBase must describe every field on the object you actually diffuse
+// (id, name, email, password below), not just the fields the callback
+// happens to read — TypeScript's excess-property checks reject passing
+// a wider object literal than TBase declares.
+const membrane = Membrane.objectProjection(
+  async (base: {
+    id: string;
+    name: string;
+    email: string;
+    password: string;
+  }) => ({
+    id: base.id,
+    email: base.email,
+  }),
+);
 await membrane.diffuse({
   id: '1',
   name: 'Alice',
@@ -147,7 +257,7 @@ await membrane.diffuse({
 ```typescript
 // overwrite: permeate values win on conflict
 const membrane = Membrane.objectProjection(
-  async (base) => ({
+  async (base: { id: string; name: string; email: string }) => ({
     id: base.id,
     email: base.email.toUpperCase(),
   }),
@@ -161,20 +271,40 @@ await membrane.diffuse({
 // => { id: '1', email: 'ALICE@TEST.COM' }
 ```
 
+> The projected fields are shallow references into base: if
+> `email` above were an object instead of a string, mutating
+> it through the projection's result would mutate the
+> original aggregate too. Only `ImmutablePermeator` guards
+> against that (see [Immutability](#immutability)).
+
 ### ProxyMembrane
 
 Wraps permeate in a Proxy that falls back to base for
-missing properties. Permeate shadows base on conflict.
+missing properties. Permeate shadows base on conflict. The
+Proxy traps property access (`get`/`has`) _and_ enumeration
+(`ownKeys`/`getOwnPropertyDescriptor`), so base's fields are
+visible to spreading, `JSON.stringify`, `Object.keys`, and
+`Object.entries` too — not just direct `result.x` access.
 
 ```typescript
-const membrane = Membrane.proxy(async () => ({ extra: true }));
+const membrane = Membrane.proxy(async (base: { name: string }) => ({
+  extra: true,
+}));
 const result = await membrane.diffuse({ name: 'Alice' });
 
 result.name; // 'Alice' (from base)
 result.extra; // true (from permeate)
 'name' in result; // true
 'extra' in result; // true
+
+Object.keys(result); // ['extra', 'name'] — permeate's own keys first, then base's
+JSON.stringify(result); // '{"extra":true,"name":"Alice"}'
 ```
+
+Writes land on the permeate side, shadowing base going
+forward without mutating it: `result.name = 'Bob'` makes
+`result.name` read `'Bob'`, but the original base object is
+untouched.
 
 ### ScalarMembrane
 
@@ -187,19 +317,37 @@ await membrane.diffuse('hello');
 // => 'HELLO'
 ```
 
+> There's no type-appropriate empty value for an arbitrary
+> `string | number | boolean`, so `nullish()` resolves a
+> null/undefined base to `Object.create(null)` — the
+> callback receives an empty object, not a scalar. If your
+> callback reads `base` rather than ignoring it, handle a
+> possibly-non-scalar `base` defensively, or avoid nullish
+> bases with `ScalarMembrane` entirely.
+
 ### SequenceMembrane
 
-Chains multiple membranes, piping each output as base
-to the next.
+Chains multiple membranes, piping each output as base to
+the next. Each step's callback can be typed for the shape
+the previous step actually produces — TypeScript's bivariant
+method-parameter checking accepts a later step whose `TBase`
+is wider than what it will actually receive. The sequence's
+own static result type is fixed from the **first** step, so
+later fields (like `second` below) type-check on `diffuse`'s
+runtime return value but aren't visible on its declared
+type; a chain that needs those fields typed at each step
+should compose membranes explicitly instead.
 
 ```typescript
-const first = Membrane.object(
-  async (base) => ({ ...base, first: true }),
-  'overwrite',
-);
+const first = Membrane.object(async (base: { name: string }) => ({
+  ...base,
+  first: true,
+}));
 const second = Membrane.object(
-  async (base) => ({ ...base, second: true }),
-  'overwrite',
+  async (base: { name: string; first: boolean }) => ({
+    ...base,
+    second: true,
+  }),
 );
 
 const seq = Membrane.sequence(first, second);
@@ -211,11 +359,13 @@ await seq.diffuse({ name: 'test' });
 
 Processes each chunk of an AsyncIterable through the
 callback individually. Supports `overwrite` and `preserve`
-strategies on a per-chunk basis.
+strategies on a per-chunk basis. Results are always plain,
+prototype-less snapshots — see
+[Object Results and Prototypes](#object-results-and-prototypes).
 
 ```typescript
 // preserve (default): chunk properties win on conflict
-const membrane = Membrane.stream(async (chunk) => ({
+const membrane = Membrane.stream(async (chunk: { id: number }) => ({
   ...chunk,
   extra: true,
   id: 999,
@@ -237,11 +387,54 @@ for await (const item of output) {
 ```typescript
 // overwrite: permeate wins on conflict
 const membrane = Membrane.stream(
-  async (chunk) => ({ ...chunk, id: 999 }),
+  async (chunk: { id: number }) => ({ ...chunk, id: 999 }),
   'overwrite',
 );
 // chunks { id: 1 }, { id: 2 } => { id: 999 }, { id: 999 }
 ```
+
+## Object Results and Prototypes
+
+The object-shaped membranes don't all give the same answer
+about what a result's prototype is — this is deliberate, not
+an oversight:
+
+| Membrane                   | Result prototype                                 |
+| -------------------------- | ------------------------------------------------ |
+| `ObjectMembrane`           | base's prototype — see caveat below              |
+| `ObjectReplaceMembrane`    | whatever the callback returned, by reference     |
+| `ObjectProjectionMembrane` | `null` (plain snapshot)                          |
+| `StreamMembrane`           | `null` per chunk (plain snapshot)                |
+| `CollectionMembrane`       | items are never cloned — original references     |
+| `ProxyMembrane`            | a `Proxy`; base is the fallback for missing keys |
+
+`ObjectMembrane` carrying base's prototype means
+`instanceof` and accessors over public fields work on the
+result — but `Object.assign` cannot copy `#private` fields,
+so a method that touches one throws:
+
+```typescript
+class Account {
+  #balance = 100;
+  constructor(public readonly id: string) {}
+  reveal() {
+    return this.#balance; // touches #balance
+  }
+}
+
+const membrane = Membrane.object(async (base: Account) => ({ id: base.id }));
+const result = await membrane.diffuse(new Account('1'));
+
+result instanceof Account; // true
+result.id; // '1' — public field, fine
+result.reveal(); // throws TypeError — #balance wasn't copied
+```
+
+If you need a real instance back — one where every method
+works — map the result through your own constructor after
+`diffuse()`/`permeate()`. If you're diffusing an array/tuple
+base, use `ObjectReplaceMembrane` instead of `ObjectMembrane`
+(see [ObjectReplaceMembrane](#objectreplacemembrane)).
 
 ## Nullish Resolution
 
@@ -255,22 +448,23 @@ the null case.
 
 Each membrane type resolves to:
 
-| Membrane                   | Nullish fallback             |
-| -------------------------- | ---------------------------- |
-| `ObjectMembrane`           | `Object.create(null)` (`{}`) |
-| `CollectionMembrane`       | `[]`                         |
-| `ObjectProjectionMembrane` | `Object.create(null)` (`{}`) |
-| `ProxyMembrane`            | `Object.create(null)` (`{}`) |
-| `ScalarMembrane`           | `Object.create(null)`        |
-| `StreamMembrane`           | empty `AsyncIterable`        |
-| `SequenceMembrane`         | delegates to first membrane  |
+| Membrane                   | Nullish fallback                         |
+| -------------------------- | ---------------------------------------- |
+| `ObjectMembrane`           | `Object.create(null)` (`{}`)             |
+| `ObjectReplaceMembrane`    | `Object.create(null)` (`{}`)             |
+| `CollectionMembrane`       | `[]`                                     |
+| `ObjectProjectionMembrane` | `Object.create(null)` (`{}`)             |
+| `ProxyMembrane`            | `Object.create(null)` (`{}`)             |
+| `ScalarMembrane`           | `Object.create(null)` — see caveat above |
+| `StreamMembrane`           | empty `AsyncIterable`                    |
+| `SequenceMembrane`         | delegates to first membrane              |
 
 ```typescript
 // Output membrane handles null from findOne()
-const output = Membrane.object(
-  async (base) => ({ ...base, loaded: true }),
-  'overwrite',
-);
+const output = Membrane.object(async (base: { loaded?: boolean }) => ({
+  ...base,
+  loaded: true,
+}));
 
 // null base resolves to {} before the callback runs
 await output.diffuse(null);
@@ -281,7 +475,7 @@ You can also call `nullish()` directly to pre-resolve a
 value without diffusing:
 
 ```typescript
-const membrane = Membrane.object(async (base) => base);
+const membrane = Membrane.object(async (base: { id?: number }) => base);
 membrane.nullish(null); // => {}
 membrane.nullish(undefined); // => {}
 membrane.nullish({ id: 1 }); // => { id: 1 }
@@ -300,10 +494,18 @@ useful as a Permeator output membrane when the callback may
 return `null` (e.g. `findOne()`) and you want `null` to flow
 through instead of being converted to `{}`.
 
+> The "did the callback augment it" check is a heuristic
+> (empty array, zero own keys, etc.) — it can't distinguish
+> "there was nothing to enrich" from "the enrichment
+> legitimately produced an empty result" (e.g. a collection
+> query that correctly returns zero rows). Reach for it when
+> null-vs-empty genuinely don't need to be distinguished by
+> your callers.
+
 ```typescript
 // Standalone usage
 const membrane = Membrane.nullable(
-  Membrane.object(async (base) => base, 'overwrite'),
+  Membrane.object(async (base: object) => base),
 );
 await membrane.diffuse(null);
 // => null (callback did not augment)
@@ -312,7 +514,10 @@ await membrane.diffuse(null);
 ```typescript
 // Augmenting callback still returns enriched result
 const membrane = Membrane.nullable(
-  Membrane.object(async (base) => ({ ...base, loaded: true }), 'overwrite'),
+  Membrane.object(async (base: { loaded?: boolean }) => ({
+    ...base,
+    loaded: true,
+  })),
 );
 await membrane.diffuse(null);
 // => { loaded: true }
@@ -320,10 +525,8 @@ await membrane.diffuse(null);
 
 ```typescript
 // As Permeator output — null flows through from callback
-const input = Membrane.object(async (base) => base, 'overwrite');
-const output = Membrane.nullable(
-  Membrane.object(async (base) => base, 'overwrite'),
-);
+const input = Membrane.object(async (base: { id: string }) => base);
+const output = Membrane.nullable(Membrane.object(async (base: object) => base));
 
 const permeator = Permeator.mutable(input, output);
 
@@ -337,7 +540,9 @@ const result = await permeator.permeate(
 ## Permeator
 
 Orchestrates a three-step pipeline:
-input.diffuse(base) → callback(permeate) → output.diffuse(result).
+input.diffuse(base) → callback(scoped, ambient) →
+output.diffuse(result). Ambient reaches every membrane's
+callback _and_ your own domain callback.
 
 Use `Permeator.mutable()` when the pipeline output replaces
 the original base. Use `Permeator.immutable()` when the
@@ -347,13 +552,15 @@ returned unchanged.
 ```typescript
 import { Membrane, Permeator } from '@tsyche/membrane';
 
-const input = Membrane.object(
-  async (base) => ({ ...base, enriched: true }),
-  'overwrite',
-);
+const input = Membrane.object(async (base: { name: string }) => ({
+  ...base,
+  enriched: true,
+}));
 const output = Membrane.object(
-  async (base) => ({ ...base, postProcessed: true }),
-  'overwrite',
+  async (base: { name: string; enriched: boolean; fromDb: boolean }) => ({
+    ...base,
+    postProcessed: true,
+  }),
 );
 
 const permeator = Permeator.mutable(input, output);
@@ -365,28 +572,108 @@ const result = await permeator.permeate({ name: 'input' }, async (scoped) => {
 // => { name: 'input', enriched: true, fromDb: true, postProcessed: true }
 ```
 
+### Immutability
+
+`ImmutablePermeator` runs the pipeline against a deep,
+frozen **clone** of `base` — the callback never sees, let
+alone touches, `base` itself. This is what makes "immutable"
+an enforced guarantee rather than a naming convention:
+nothing the callback does can reach the caller's object, and
+the caller is free to keep using and mutating `base` normally
+after `permeate()` returns — it was never touched.
+
+Whether a write to `scoped` itself _throws_ depends on which
+input membrane you used, because merge-based membranes
+(`ObjectMembrane`, `ObjectProjectionMembrane`,
+`StreamMembrane`, `CollectionMembrane`) always build a fresh,
+unfrozen object for the callback — `Object.assign` onto a new
+target, same as it does outside `ImmutablePermeator`. A
+top-level write to `scoped` through one of these succeeds,
+but it was already harmless: it lands on the fresh merge
+target, never on the frozen clone or `base`. Only membranes
+that hand the callback an object **by reference** —
+`ObjectReplaceMembrane` with a pass-through callback — expose
+the frozen clone itself, so a top-level write throws a
+`TypeError` from the freeze. (`ScalarMembrane` throws on a
+top-level write too, but for a more basic reason: `scoped` is
+typically a primitive, and strict-mode code can't assign a
+property onto a primitive regardless of freezing.)
+
+```typescript
+const input = Membrane.objectReplace(async (base: { total: number }) => base);
+const output = Membrane.objectReplace(async (base: { total: number }) => base);
+const permeator = Permeator.immutable(input, output);
+const aggregate = { id: '1', total: 100 };
+
+await permeator.permeate(aggregate, async (scoped) => {
+  scoped.total = 999; // throws TypeError — scoped IS the frozen clone
+  return scoped;
+});
+
+Object.isFrozen(aggregate); // false — base itself was never touched
+aggregate.total = 200; // works fine, always did
+```
+
+Nested values are protected either way, regardless of which
+membrane you use — a merge is only shallow, so a nested
+object or array reached through `scoped` is the _same_ frozen
+node the clone produced, not a fresh copy:
+
+```typescript
+const input = Membrane.object(
+  async (base: { nested: { flag: boolean } }) => base,
+);
+const output = Membrane.object(
+  async (base: { nested: { flag: boolean } }) => base,
+);
+const permeator = Permeator.immutable(input, output);
+const aggregate = { id: '1', nested: { flag: false } };
+
+await permeator.permeate(aggregate, async (scoped) => {
+  scoped.nested.flag = true; // throws TypeError — nested reaches the frozen clone
+  return scoped;
+});
+
+aggregate.nested.flag; // false — never touched
+```
+
+The clone's scope is the same as the merge membranes': plain
+objects, arrays, and null-prototype objects are cloned and
+frozen; class instances, `Date`, `Map`, `Set`, and functions
+reachable from `base` pass through **by reference, unfrozen**
+— cloning them wouldn't preserve their behavior, and freezing
+them wouldn't stop internal mutation anyway, since their state
+usually lives behind accessor methods.
+
 ### Error Handling
 
 Pass an `onError` handler in the options to normalize
-errors. It must throw.
+errors. It must throw. The handler also receives which
+pipeline step failed (`'input' | 'callback' | 'output'`) and
+the ambient context the call was made with, so a bug in your
+output membrane and a dropped DB connection in your domain
+callback don't arrive at `onError` indistinguishable.
 
 ```typescript
 class DomainError extends Error {
-  constructor(public readonly cause: unknown) {
+  constructor(
+    public readonly cause: unknown,
+    public readonly phase: string,
+  ) {
     super('Operation failed');
   }
 }
 
 const permeator = Permeator.mutable(input, output, {
-  onError: (error) => {
-    throw new DomainError(error);
+  onError: (error, { phase, ambient }) => {
+    throw new DomainError(error, phase);
   },
 });
 
 await permeator.permeate({ name: 'input' }, async () => {
   throw new Error('db connection lost');
 });
-// throws DomainError { cause: Error('db connection lost') }
+// throws DomainError { cause: Error('db connection lost'), phase: 'callback' }
 ```
 
 ## Advanced Examples
@@ -399,21 +686,29 @@ object, but the `ImmutablePermeator` returns the original
 aggregate unchanged.
 
 ```typescript
+interface Aggregate {
+  id: string;
+  name: string;
+  total: number;
+}
+
 const input = Membrane.object(
-  async (base, ambient) => ({
+  async (
+    base: Aggregate,
+    ambient?: { tenantId?: string; correlationId?: string },
+  ) => ({
     ...base,
     tenantId: ambient?.tenantId,
     correlationId: ambient?.correlationId,
   }),
-  'overwrite',
 );
-const output = Membrane.object(async (base) => base, 'overwrite');
+const output = Membrane.object(async (base: Aggregate) => base);
 
 // immutable returns original base from permeate()
 const permeator = Permeator.immutable(input, output);
 
 // domain aggregate (business data)
-const aggregate = { id: '1', name: 'Alice', total: 100 };
+const aggregate: Aggregate = { id: '1', name: 'Alice', total: 100 };
 
 const result = await permeator.permeate(
   aggregate,
@@ -434,19 +729,23 @@ Use a SequenceMembrane as the input membrane to run
 multiple enrichment steps before the callback.
 
 ```typescript
-const step1 = Membrane.object(
-  async (base) => ({ ...base, validated: true }),
-  'overwrite',
-);
+const step1 = Membrane.object(async (base: { name: string }) => ({
+  ...base,
+  validated: true,
+}));
 const step2 = Membrane.object(
-  async (base) => ({ ...base, normalized: true }),
-  'overwrite',
+  async (base: { name: string; validated: boolean }) => ({
+    ...base,
+    normalized: true,
+  }),
 );
 
 const input = Membrane.sequence(step1, step2);
 const output = Membrane.object(
-  async (base) => ({ ...base, logged: true }),
-  'overwrite',
+  async (base: { name: string; saved: boolean }) => ({
+    ...base,
+    logged: true,
+  }),
 );
 
 const permeator = Permeator.mutable(input, output);
@@ -461,27 +760,35 @@ const result = await permeator.permeate({ name: 'input' }, async (scoped) => {
 ### Ambient Threading
 
 Ambient context flows through every membrane in the
-pipeline without mutation.
+pipeline _and_ into your domain callback directly — no need
+to splice it into the data just to make it visible.
 
 ```typescript
 const input = Membrane.object(
-  async (base, ambient) => ({
-    ...base,
-    tenant: ambient?.tenant,
-  }),
-  'overwrite',
+  async (base: { name: string }, ambient?: { tenant?: string }) => base,
 );
-const output = Membrane.object(async (base) => base, 'overwrite');
+const output = Membrane.object(async (base: { name: string }) => base);
 
 const permeator = Permeator.mutable(input, output);
 
 const result = await permeator.permeate(
   { name: 'input' },
-  async (scoped) => scoped,
+  async (scoped, ambient?: { tenant?: string }) => {
+    await repo.save(scoped, { tenant: ambient?.tenant });
+    return scoped;
+  },
   { tenant: 'acme' },
 );
-// => { name: 'input', tenant: 'acme' }
+// => { name: 'input' } — `tenant` was available to the callback
+// without becoming a field on the persisted data.
 ```
+
+> Watch out for bound method references here:
+> `permeator.permeate(base, repo.save.bind(repo))` compiles
+> if `save`'s second parameter happens to be a structurally
+> compatible optional options object — and it will silently
+> receive `ambient` as that second argument, not whatever you
+> intended. Wrap it instead: `(entity) => repo.save(entity)`.
 
 ### Mixed Membrane Types
 
@@ -490,8 +797,11 @@ ObjectMembrane processes the input while a
 CollectionMembrane handles the output.
 
 ```typescript
-const input = Membrane.object(async (base) => base, 'overwrite');
-const output = Membrane.collection(async (base) => base, 'overwrite');
+const input = Membrane.object(async (base: { take: number }) => base);
+const output = Membrane.collection(
+  async (base: { id: number }[]) => base,
+  'overwrite',
+);
 
 const permeator = Permeator.mutable(input, output);
 
@@ -508,7 +818,8 @@ const result = await permeator.permeate({ take: 10 }, async () => [
 
 | Method                                           | Returns                    | Strategies                              | Default      |
 | ------------------------------------------------ | -------------------------- | --------------------------------------- | ------------ |
-| `Membrane.object(callback, strategy?)`           | `ObjectMembrane`           | `'overwrite' \| 'preserve'`             | `'preserve'` |
+| `Membrane.object(callback)`                      | `ObjectMembrane`           |                                         |              |
+| `Membrane.objectReplace(callback)`               | `ObjectReplaceMembrane`    |                                         |              |
 | `Membrane.collection(callback, strategy?)`       | `CollectionMembrane`       | `'overwrite' \| 'preserve' \| 'append'` | `'append'`   |
 | `Membrane.objectProjection(callback, strategy?)` | `ObjectProjectionMembrane` | `'overwrite' \| 'preserve'`             | `'preserve'` |
 | `Membrane.sequence(first, ...rest)`              | `SequenceMembrane`         |                                         |              |
@@ -528,19 +839,42 @@ const result = await permeator.permeate({ take: 10 }, async () => [
 
 ```typescript
 type PermeateCallback<
+  TBase = unknown,
   TPermeate = unknown,
   TAmbient extends PlainLiteralObject = PlainLiteralObject,
-> = <TBase>(base: TBase, ambient?: TAmbient) => Promise<TBase & TPermeate>;
+> = (base: TBase, ambient?: TAmbient) => Promise<TPermeate>;
+
+// A reusable, membrane-kind-agnostic hook callback: one value assignable
+// to `PermeateCallback<T, T, TAmbient>` for any `T` (object, array,
+// tuple, scalar). Supply explicit type arguments at each construction
+// site — see "Type Inference" above.
+type PassthroughPermeateCallback<
+  TAmbient extends PlainLiteralObject = PlainLiteralObject,
+> = <TBase>(base: TBase, ambient?: TAmbient) => Promise<TBase>;
 
 type ObjectMergeStrategy = 'overwrite' | 'preserve';
 type CollectionMergeStrategy = 'overwrite' | 'preserve' | 'append';
 type StreamMergeStrategy = 'overwrite' | 'preserve';
 
-interface PermeatorOptions {
-  onError?: MembraneErrorHandler;
+interface PermeatorOptions<
+  TAmbient extends PlainLiteralObject = PlainLiteralObject,
+> {
+  onError?: MembraneErrorHandler<TAmbient>;
 }
 
-type MembraneErrorHandler = (error: unknown) => never;
+type PermeatePhase = 'input' | 'callback' | 'output';
+
+interface MembraneErrorContext<
+  TAmbient extends PlainLiteralObject = PlainLiteralObject,
+> {
+  phase: PermeatePhase;
+  ambient?: TAmbient;
+}
+
+type MembraneErrorHandler<
+  TAmbient extends PlainLiteralObject = PlainLiteralObject,
+> = (error: unknown, context: MembraneErrorContext<TAmbient>) => never;
+
 type PlainLiteralObject = Record<string, unknown>;
 ```
 
@@ -560,7 +894,7 @@ interface IMembrane<
 interface IPermeator<
   TInput,
   TOutput,
-  TPermeateIn = unknown,
+  TScoped = TInput,
   TPermeateOut = unknown,
   TAmbient extends PlainLiteralObject = PlainLiteralObject,
   TResult = TOutput & TPermeateOut,
@@ -568,12 +902,21 @@ interface IPermeator<
   permeate(
     base: TInput,
     callback: (
-      permeate: TInput & TPermeateIn,
+      permeate: TScoped,
+      ambient?: TAmbient,
     ) => Promise<TOutput | null | undefined>,
     ambient?: TAmbient,
   ): Promise<TResult>;
 }
 ```
+
+`TScoped` — what the callback in `permeate()` receives — is
+inferred from the input membrane's own `diffuse()` return
+type, not reconstructed from separate pieces; wire an input
+membrane whose base/permeate types are already what you want
+the callback to see. `ObjectReplaceMembrane` overrides
+`TResult` to `TPermeate` (no `TBase &` intersection) — see
+[ObjectReplaceMembrane](#objectreplacemembrane) for why.
 
 ## License
 
