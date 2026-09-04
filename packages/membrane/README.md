@@ -127,6 +127,20 @@ it with explicit type arguments at each construction site.
 
 ## Membrane Types
 
+### Choosing an object membrane
+
+Two independent questions decide which membrane to reach for: _who
+wins on a shared key_, and _does a merge happen at all_ (do
+base-only keys survive into the result)?
+
+| I want                                      | Use                                                                                           |
+| ------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| Base wins; callback adds fields             | `Membrane.object`                                                                             |
+| Permeate wins; base fills the rest          | `Membrane.objectReplace`, spreading base in the callback: `async b => ({ ...b, ...changes })` |
+| Result is exactly what the callback returns | `Membrane.objectReplace`                                                                      |
+| Base is an array, tuple, or class instance  | `Membrane.objectReplace` (required — `object` silently empties it)                            |
+| Only permeate's keys, base's values         | `Membrane.objectProjection`                                                                   |
+
 ### ObjectMembrane
 
 Merges base with callback-produced permeate data, base
@@ -852,7 +866,7 @@ type PassthroughPermeateCallback<
   TAmbient extends PlainLiteralObject = PlainLiteralObject,
 > = <TBase>(base: TBase, ambient?: TAmbient) => Promise<TBase>;
 
-type ObjectMergeStrategy = 'overwrite' | 'preserve';
+type ProjectionMergeStrategy = 'overwrite' | 'preserve';
 type CollectionMergeStrategy = 'overwrite' | 'preserve' | 'append';
 type StreamMergeStrategy = 'overwrite' | 'preserve';
 

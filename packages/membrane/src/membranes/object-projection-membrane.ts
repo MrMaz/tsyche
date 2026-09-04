@@ -1,7 +1,7 @@
 import {
   PlainLiteralObject,
   PermeateCallback,
-  ObjectMergeStrategy,
+  ProjectionMergeStrategy,
   IMembrane,
 } from '../membrane.types';
 
@@ -17,7 +17,7 @@ export class ObjectProjectionMembrane<
 > implements IMembrane<TBase, TPermeate, TAmbient> {
   constructor(
     private readonly callback: PermeateCallback<TBase, TPermeate, TAmbient>,
-    public readonly strategy: ObjectMergeStrategy = 'preserve',
+    public readonly strategy: ProjectionMergeStrategy = 'preserve',
   ) {}
 
   nullish(value: TBase | null | undefined): TBase {

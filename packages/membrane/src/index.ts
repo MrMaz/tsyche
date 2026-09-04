@@ -25,7 +25,7 @@ export type {
   PermeatePhase,
   PermeatorOptions,
   CollectionMergeStrategy,
-  ObjectMergeStrategy,
+  ProjectionMergeStrategy,
   StreamMergeStrategy,
 } from './membrane.types';
 export type { IMembrane } from './interfaces/membrane.interface';

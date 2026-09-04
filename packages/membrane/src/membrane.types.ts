@@ -22,16 +22,11 @@ export type PermeateCallback<
 > = (base: TBase, ambient?: TAmbient) => Promise<TPermeate>;
 
 /**
- * `overwrite`: permeate wins on conflict, base fills remaining;
- * `preserve`: base fields take precedence.
- *
- * Used by merge-based membranes (`ObjectProjectionMembrane`,
- * `CollectionMembrane`, `StreamMembrane`) where both base and permeate
- * can contribute to the result. `ObjectMembrane` always merges with
- * base winning — see `Membrane.objectReplace` for a no-merge
- * alternative where the callback's return value wins wholesale.
+ * Conflict direction for `ObjectProjectionMembrane`'s merge step:
+ * `overwrite` — permeate wins on conflict, base fills remaining;
+ * `preserve` — base fields take precedence.
  */
-export type ObjectMergeStrategy = 'overwrite' | 'preserve';
+export type ProjectionMergeStrategy = 'overwrite' | 'preserve';
 
 /**
  * A reusable, membrane-kind-agnostic hook callback: one value assignable

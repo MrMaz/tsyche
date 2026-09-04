@@ -3,7 +3,7 @@ import {
   IMembrane,
   PermeateCallback,
   CollectionMergeStrategy,
-  ObjectMergeStrategy,
+  ProjectionMergeStrategy,
   StreamMergeStrategy,
 } from './membrane.types';
 import { CollectionMembrane } from './membranes/collection-membrane';
@@ -97,7 +97,7 @@ export class Membrane {
     TAmbient extends PlainLiteralObject = PlainLiteralObject,
   >(
     callback: PermeateCallback<TBase, TPermeate, TAmbient>,
-    strategy?: ObjectMergeStrategy,
+    strategy?: ProjectionMergeStrategy,
   ): ObjectProjectionMembrane<TBase, TPermeate, TAmbient> {
     return new ObjectProjectionMembrane(callback, strategy);
   }
