@@ -1,0 +1,13 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "@tsyche/membrane",
+  "description": "Type-safe async before/after pipelines for TypeScript service boundaries — input enrichment, output mapping, request context, and enforced immutability.",
+  "folders": ["packages/membrane"],
+  "rules": [
+    "Always annotate the callback's `base` parameter, e.g. `async (base: User) => ...` — TBase can't be inferred otherwise and silently falls back to `object`.",
+    "ObjectMembrane merges with base winning on key conflict, not the callback — the opposite of what a spread usually implies.",
+    "Use Membrane.objectReplace (not Membrane.object) for array/tuple/class-instance bases — merge-based membranes silently empty arrays.",
+    "Supplying only TBase as an explicit type argument silently degrades TPermeate to `unknown` — annotate the parameter, or supply all type arguments explicitly.",
+    "Never pass a bound method reference (e.g. repo.save.bind(repo)) as the domain callback to permeate() — ambient can silently land in an unrelated parameter. Wrap it in an arrow function instead."
+  ]
+}

@@ -1,21 +1,24 @@
 {
   "name": "@tsyche/membrane",
   "version": "0.8.0",
-  "description": "Composable operation pipelines for managing data at operation boundaries",
+  "description": "Type-safe async before/after pipelines for TypeScript service boundaries — input enrichment, output mapping, request context, and enforced immutability. Zero dependencies.",
   "main": "dist/index.js",
+  "module": "dist/index.mjs",
   "types": "dist/index.d.ts",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "default": "./dist/index.js"
+      "import": "./dist/index.mjs",
+      "require": "./dist/index.js"
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "AGENTS.md"
   ],
   "scripts": {
     "prebuild": "pnpm clean",
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsup",
     "test": "jest",
     "test:cov": "jest --coverage",
     "lint": "eslint src/ && tsc --noEmit",
@@ -25,19 +28,40 @@
     "clean": "rm -rf dist coverage"
   },
   "keywords": [
-    "enhancer",
-    "pipeline",
-    "composition",
+    "typescript",
+    "type-safe",
+    "nestjs",
     "middleware",
-    "hooks",
+    "interceptor",
+    "pipeline",
+    "transform",
+    "dto",
+    "mapper",
+    "immutable",
+    "async",
+    "context",
     "ddd",
     "boundary"
   ],
   "license": "BSD-3-Clause",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MrMaz/tsyche.git",
+    "directory": "packages/membrane"
+  },
+  "homepage": "https://github.com/MrMaz/tsyche/tree/main/packages/membrane#readme",
+  "bugs": {
+    "url": "https://github.com/MrMaz/tsyche/issues"
+  },
+  "author": "Marshall Sorenson",
+  "sideEffects": false,
   "engines": {
     "node": ">=20"
   },
   "publishConfig": {
     "access": "public"
+  },
+  "devDependencies": {
+    "tsup": "^8.5.1"
   }
 }

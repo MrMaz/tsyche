@@ -1,23 +1,33 @@
 # @tsyche/membrane
 
-Composable operation pipelines for managing data at
-operation boundaries. Membranes sit between your business
-logic and the outside world — enriching inputs, shaping
-outputs, and protecting domain aggregates without
-polluting the core data model.
+Type-safe async before/after pipelines for TypeScript
+service boundaries — input enrichment, output mapping,
+request context, and enforced immutability. Zero
+dependencies.
 
-Each membrane wraps an async callback that transforms data
-according to a merge strategy (`overwrite`, `preserve`, or
-`append`, depending on the membrane — see
-[Membrane Types](#membrane-types)). `ObjectReplaceMembrane`
-and `ScalarMembrane` don't merge at all: the callback's
-return value replaces base wholesale, by reference for
-`ObjectReplaceMembrane`. Membranes compose into sequences, and a
-Permeator orchestrates the full input → callback → output
-pipeline. Ambient context (tenant, correlation ID, request
-metadata) threads through every step — into every
-membrane's callback _and_ into your own domain callback —
-without mutation.
+A **Permeator** wraps your domain logic in a three-step
+pipeline: an input step enriches what your callback
+receives, your callback does the actual work, and an
+output step shapes what comes back — the same before/after
+shape as a NestJS interceptor or Express middleware, but
+with the input and output types actually flowing through
+instead of collapsing to `any`. Request-scoped context
+(tenant, correlation ID, whatever) threads into every step
+as an explicit typed parameter, without getting spliced
+into the data itself. An immutable variant clones and
+freezes the input before your callback ever sees it, so
+"the callback didn't mutate the original" is an enforced
+guarantee rather than a code-review convention.
+
+Each of these steps is a **membrane** — a small, typed unit
+that resolves `null`/`undefined` to an appropriate empty
+value and combines its callback's result with its input
+according to one of a few explicit strategies (merge with
+base winning, merge with the callback winning, or full
+replacement, depending on the membrane — see
+[Membrane Types](#membrane-types)). Membranes compose into
+sequences, and a Permeator orchestrates the full pipeline
+around your callback.
 
 Eight membrane types cover objects (merged or replaced),
 arrays, scalars, projections, proxies, streams, and
@@ -124,6 +134,71 @@ it with explicit type arguments at each construction site.
 - **Diffuse** -- apply a membrane to base data
 - **Ambient** -- per-call context (e.g. tenant, request metadata)
   threaded through the pipeline
+
+## When to use this (and when not to)
+
+### Why not a NestJS interceptor or pipe?
+
+You don't have to choose — a Permeator composes fine inside
+one. This library isn't an alternative request-lifecycle
+hook; it's a typed body for the transform logic you'd
+otherwise write loose inside an interceptor, where the
+input/output shapes usually erode to `any` a few lines in.
+
+### Why not middy?
+
+If you've hit this on an AWS Lambda handler, you've likely
+run into
+[middy issue #914](https://github.com/middyjs/middy/issues/914):
+_"The current type signatures present in Middy core force
+middlewares to use the same event and result type before
+and after each middleware. This makes it impossible to
+write any properly typed middleware modules."_ That's the
+exact gap a Permeator closes — the input and output steps
+are independently typed, and the callback's scoped view is
+inferred from what the input step actually produces, not
+reconstructed from parts.
+
+### Why not `class-transformer`, Zod `.transform()`, or tRPC middleware?
+
+`class-transformer` and Zod's `.transform()` are about
+validating/coercing a single value's shape, not about
+composing a before/after pipeline around a callback with
+its own side effects. tRPC's middleware does solve a
+similar problem — context extension with real inference —
+but it's built into and scoped to tRPC procedures. Reach
+for a Permeator when you want the same kind of typed
+before/after/context composition somewhere that isn't a
+tRPC router: a repository layer, a queue consumer, a plain
+service method.
+
+### Why not just use `AsyncLocalStorage` for ambient context?
+
+Honestly, for pure request-scoped context propagation, ALS
+is less ceremony — it needs no plumbing, no threading
+through function signatures, and works across any call
+depth. Ambient here is deliberately the opposite: an
+explicit, typed parameter every membrane and callback
+declares. That costs you the boilerplate ALS avoids, and
+buys you three things ALS doesn't: a type error instead of
+an unpopulated `AsyncLocalStorage.getStore()` when a caller
+forgets to provide it; context that's trivial to fake in a
+unit test without touching global state; and no implicit
+shared-mutable-state channel that has to be audited for
+cross-request context bleed — some security/compliance
+policies flag ALS-style storage for exactly that reason,
+since it propagates data outside the function signature
+rather than through it. If you don't need that trade, use
+ALS.
+
+### When you shouldn't use this
+
+A one-off transform with no reuse, no immutability
+requirement, and no ambient context doesn't need a
+membrane — just write the function. This library earns its
+keep when you have a repeated shape (several repository
+methods, several handlers) that all need the same kind of
+typed enrichment/mapping/context around them.
 
 ## Membrane Types
 
@@ -824,6 +899,111 @@ const result = await permeator.permeate({ take: 10 }, async () => [
   { id: 2 },
 ]);
 // => [{ id: 1 }, { id: 2 }]
+```
+
+## Recipes
+
+### Multi-tenant repository wrapper
+
+`tenantId` scopes the write but never becomes a field on
+the persisted entity.
+
+```typescript
+interface Order {
+  id: string;
+  total: number;
+}
+interface Ctx {
+  tenantId: string;
+  [key: string]: unknown;
+}
+
+const input = Membrane.objectReplace<Partial<Order>, Partial<Order>, Ctx>(
+  async (base) => base,
+);
+const output = Membrane.objectReplace<Order, Order, Ctx>(async (base) => base);
+const permeator = Permeator.mutable(input, output);
+
+async function createOrder(data: Partial<Order>, tenantId: string) {
+  return permeator.permeate(
+    data,
+    async (scoped, ambient) => {
+      // ambient!.tenantId scopes the write; it's never part of `scoped`
+      // and never assigned onto the row this function returns.
+      return repo.insert('orders', scoped, { tenantId: ambient!.tenantId });
+    },
+    { tenantId },
+  );
+}
+// createOrder({ total: 42 }, 'acme') inserts scoped by tenant,
+// returns an Order with no tenantId field.
+```
+
+### API response DTO stripping internal fields
+
+```typescript
+interface UserRow {
+  id: string;
+  email: string;
+  password: string;
+  internalNotes: string;
+}
+
+const toResponse = Membrane.objectProjection(async (base: UserRow) => ({
+  id: base.id,
+  email: base.email,
+}));
+
+await toResponse.diffuse(userRow);
+// => { id: '...', email: '...' } — password and internalNotes
+// never leave this function.
+```
+
+### Audit logging without mutating the caller's aggregate
+
+```typescript
+interface Invoice {
+  id: string;
+  status: string;
+}
+
+const input = Membrane.objectReplace<Invoice, Invoice>(async (base) => base);
+const output = Membrane.objectReplace<Invoice, Invoice>(async (base) => base);
+const auditPermeator = Permeator.immutable(input, output);
+
+async function markPaid(invoice: Invoice) {
+  return auditPermeator.permeate(invoice, async (scoped) => {
+    const updated = { ...scoped, status: 'paid' }; // scoped is frozen — copy first
+    await auditLog.record('invoice.paid', updated);
+    return updated;
+  });
+  // return value === invoice, unchanged — ImmutablePermeator always
+  // returns the original base, whatever the callback returns.
+}
+```
+
+### Paginated `[rows, count]` tuple
+
+The case `ObjectReplaceMembrane` exists for: a plain
+merge-based membrane would silently turn this tuple into
+`{ 0: rows, 1: count }` with `length: 0` (see
+[Object Results and Prototypes](#object-results-and-prototypes)).
+
+```typescript
+interface Entity {
+  id: string;
+}
+
+const output = Membrane.objectReplace<[Entity[], number], [Entity[], number]>(
+  async (base) => base,
+);
+
+async function findAndCount(take: number): Promise<[Entity[], number]> {
+  const [rows, total] = await db.query('...', take); // a real tuple from your ORM
+  return output.diffuse([rows, total]);
+}
+
+const [rows, count] = await findAndCount(20); // real destructuring
 ```
 
 ## API Reference

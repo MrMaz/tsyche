@@ -1,0 +1,36 @@
+name: Publish
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+
+      # npm Trusted Publishing (OIDC) needs npm CLI >= 11.5.1 and Node
+      # >= 22.14.0 — no NPM_TOKEN secret required. Configure this repo +
+      # workflow as a trusted publisher for @tsyche/membrane on npmjs.com
+      # (package Settings > Trusted Publishers) before this workflow can
+      # publish; the id-token: write permission above is what it uses.
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm check
+
+      - name: Publish @tsyche/membrane
+        working-directory: packages/membrane
+        run: npm publish --provenance --access public
