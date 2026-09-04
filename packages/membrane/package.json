@@ -1,6 +1,6 @@
 {
   "name": "@tsyche/membrane",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Type-safe async before/after pipelines for TypeScript service boundaries — input enrichment, output mapping, request context, and enforced immutability. Zero dependencies.",
   "main": "dist/index.js",
   "module": "dist/index.mjs",
