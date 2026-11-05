@@ -27,10 +27,17 @@ jobs:
           node-version: 22
           registry-url: https://registry.npmjs.org
 
+      # Node 22 bundles npm 10, which can't do the OIDC token exchange
+      # (it publishes unauthenticated and gets a 404). pnpm publish hands
+      # the upload to this npm, so it must be upgraded.
+      - run: npm install -g npm@^11.5.1
+
       - run: pnpm install --frozen-lockfile
 
       - run: pnpm check
 
+      # pnpm publish rewrites workspace:/catalog: specifiers before packing.
+      # --no-git-checks: a tag checkout is a detached HEAD, not main.
       - name: Publish @tsyche/membrane
         working-directory: packages/membrane
-        run: npm publish --provenance --access public
+        run: pnpm publish --provenance --access public --no-git-checks
