@@ -33,7 +33,7 @@ Eight membrane types cover objects (merged or replaced),
 arrays, scalars, projections, proxies, streams, and
 sequenced chains. All are stateless and async-first.
 
-![Permeator sequence diagram](https://raw.githubusercontent.com/MrMaz/tsyche/v0.8.1/packages/membrane/assets/sequence-diagram.png)
+![Permeator sequence diagram](https://raw.githubusercontent.com/MrMaz/tsyche/v0.9.0/packages/membrane/assets/sequence-diagram.png)
 
 ## Install
 
@@ -626,6 +626,34 @@ const result = await permeator.permeate(
 // => null
 ```
 
+### OptionalMembrane
+
+Hands the callback `null` for a `null | undefined` base, and
+returns whatever the callback returns — `null` or a value — by
+reference, with no merge. Non-null bases reach the callback as
+they are.
+
+Use `Membrane.optional()` when "nothing" is an answer the
+callback must see, such as a hook on a `findOne()` that found no
+row. `Membrane.nullable()` hands the callback an empty value it
+may fill in instead, so a callback written as
+`base === null ? null : { ...base, label }` never sees `null`
+there, and its result comes back as `{ label }`.
+
+```typescript
+const output = Membrane.optional(async (row: User | null) =>
+  row === null ? null : { ...row, label: `User ${row.id}` },
+);
+
+await output.diffuse(null);
+// => null
+await output.diffuse({ id: '1' });
+// => { id: '1', label: 'User 1' }
+```
+
+Chain several with `Membrane.sequence()`: each one receives the
+previous one's result, `null` included.
+
 ## Permeator
 
 Orchestrates a three-step pipeline:
@@ -1021,6 +1049,7 @@ const [rows, count] = await findAndCount(20); // real destructuring
 | `Membrane.scalar(callback)`                      | `ScalarMembrane`           |                                         |              |
 | `Membrane.stream(callback, strategy?)`           | `StreamMembrane`           | `'overwrite' \| 'preserve'`             | `'preserve'` |
 | `Membrane.nullable(membrane)`                    | `NullableMembrane`         |                                         |              |
+| `Membrane.optional(callback)`                    | `OptionalMembrane`         |                                         |              |
 
 ### Permeator Factory
 

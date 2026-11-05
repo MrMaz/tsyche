@@ -37,5 +37,13 @@ error, no runtime throw) unless noted.
   behavior, not just a type gap.
   ✅ Wrap it: `(entity) => repo.save(entity)`.
 
+- ❌ `Membrane.nullable(...)` around a callback that tests for `null`
+  (`row === null ? null : { ...row, label }`). On a nullish base the
+  callback receives an empty object, never `null`, so its "found"
+  branch runs and the result is `{ label }` instead of `null`. This
+  one **does** produce wrong runtime behavior.
+  ✅ Use `Membrane.optional(callback)`: the callback receives `null`,
+  and what it returns is the result.
+
 See the [README](README.md#when-to-use-this-and-when-not-to) for the
 full picture, including when _not_ to reach for this library at all.

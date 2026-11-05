@@ -14,6 +14,7 @@ export { ScalarMembrane } from './membranes/scalar-membrane';
 export { SequenceMembrane } from './membranes/sequence-membrane';
 export { StreamMembrane } from './membranes/stream-membrane';
 export { NullableMembrane } from './membranes/nullable-membrane';
+export { OptionalMembrane } from './membranes/optional-membrane';
 
 // Types
 export type {

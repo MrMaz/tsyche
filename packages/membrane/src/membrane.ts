@@ -11,6 +11,7 @@ import { NullableMembrane } from './membranes/nullable-membrane';
 import { ObjectMembrane } from './membranes/object-membrane';
 import { ObjectProjectionMembrane } from './membranes/object-projection-membrane';
 import { ObjectReplaceMembrane } from './membranes/object-replace-membrane';
+import { OptionalMembrane } from './membranes/optional-membrane';
 import { ProxyMembrane } from './membranes/proxy-membrane';
 import { ScalarMembrane } from './membranes/scalar-membrane';
 import { SequenceMembrane } from './membranes/sequence-membrane';
@@ -160,5 +161,23 @@ export class Membrane {
     membrane: IMembrane<TBase, TPermeate, TAmbient>,
   ): NullableMembrane<TBase, TPermeate, TAmbient> {
     return new NullableMembrane(membrane);
+  }
+
+  /**
+   * Creates an OptionalMembrane: a nullish base reaches the callback as
+   * `null`, and the callback's return value — `null` or a value — is the
+   * result. Use it instead of `Membrane.nullable` when the callback must
+   * see "nothing" rather than an empty value it may fill in.
+   *
+   * Annotate the callback's `base` parameter — see `Membrane.object`.
+   */
+  static optional<
+    TBase,
+    TPermeate = TBase | null,
+    TAmbient extends PlainLiteralObject = PlainLiteralObject,
+  >(
+    callback: PermeateCallback<TBase | null, TPermeate, TAmbient>,
+  ): OptionalMembrane<TBase, TPermeate, TAmbient> {
+    return new OptionalMembrane(callback);
   }
 }
