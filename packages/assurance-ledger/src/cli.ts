@@ -8,6 +8,7 @@ import {
   readFileSync,
   readdirSync,
   realpathSync,
+  rmSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -1133,10 +1134,25 @@ function readRuns(paths: string[]): CoversRun {
  * Run each --exec command through `sh -c` (the commands are the repository's
  * own, from its scripts), with ASSURANCE_RUN_ID and ASSURANCE_COVERS_FILE set
  * for the covers reporter. Their output goes to stderr, so --json stays clean.
- * Returns the run files written and whether every command passed.
+ * Returns the merged run and whether every command passed. The run files live
+ * in a temporary folder, removed before returning or throwing.
  */
-function execRuns(commands: string[]): { files: string[]; passed: boolean } {
+function execRuns(commands: string[]): { run: CoversRun; passed: boolean } {
   const dir = mkdtempSync(join(tmpdir(), 'assurance-run-'));
+  try {
+    return execRunsIn(dir, commands);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * {@link execRuns} inside `dir`.
+ */
+function execRunsIn(
+  dir: string,
+  commands: string[],
+): { run: CoversRun; passed: boolean } {
   const runId = randomUUID();
   const files: string[] = [];
   let passed = true;
@@ -1165,7 +1181,7 @@ function execRuns(commands: string[]): { files: string[]; passed: boolean } {
     }
     files.push(file);
   });
-  return { files, passed };
+  return { run: readRuns(files), passed };
 }
 
 /**
@@ -1198,7 +1214,7 @@ async function evidenceCommand(args: Args): Promise<number> {
   const dup = profileProblems(profiles, 'profiles');
   if (dup.length) throw new SetupError(dup.join('; '));
   const executed = commands.length ? execRuns(commands) : undefined;
-  const run = readRuns(executed ? executed.files : runs);
+  const run = executed ? executed.run : readRuns(runs);
   const loaded = load(loc.path);
   const view = await readLedger(loaded.ledger, { modules: config.registry });
   const problems = ledgerProblems(loaded, view);

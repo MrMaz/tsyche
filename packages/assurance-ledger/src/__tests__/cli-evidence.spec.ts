@@ -417,6 +417,32 @@ process.exit(Number(code || 0));
       );
     });
 
+    it('removes its run folder, also when a command fails or writes no run file', () => {
+      writer();
+      const tmp = at('tmp');
+      mkdirSync(tmp);
+      const env = { TMPDIR: tmp };
+      const evidence = (...commands: string[]) =>
+        cli(
+          [
+            'evidence',
+            '--ledger',
+            dir,
+            ...commands.flatMap((c) => ['--exec', c]),
+          ],
+          undefined,
+          env,
+        ).code;
+      expect(
+        evidence(testCommand('shard1.json'), testCommand('shard2.json')),
+      ).toBe(0);
+      expect(
+        evidence(testCommand('shard1.json', 3), testCommand('shard2.json')),
+      ).toBe(1);
+      expect(evidence(testCommand('none'))).toBe(2);
+      expect(readdirSync(tmp)).toEqual([]);
+    });
+
     it('--update writes the report; without it, a stale or missing report fails', () => {
       writer();
       const report = at('REPORT.md');

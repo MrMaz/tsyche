@@ -1,6 +1,6 @@
 {
   "name": "@tsyche/assurance-ledger",
-  "version": "0.1.0-alpha.1",
+  "version": "0.1.0-alpha.2",
   "description": "Checker, brief builder, head computation, mirror reporting, test covers and evidence checking, reports and record drafting for the Assurance Ledger Core v0.1 (draft).",
   "license": "BSD-3-Clause",
   "author": "Marshall Sorenson",

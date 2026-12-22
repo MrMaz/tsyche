@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0-alpha.2
+
+- **Fix.** `evidence --exec` removes the temporary folder holding its run files, also
+  when a command fails or writes no run file. Before, each run left one behind in the
+  system's temporary directory.
+
 ## 0.1.0-alpha.1
 
 First release. Alpha: it tracks the Assurance Ledger Core v0.1 draft, and both may change.
