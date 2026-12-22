@@ -9,6 +9,8 @@ import {
   loadLedgerAtGitRev,
   loadLedgerDir,
   loadLedgerFile,
+  recordFolderFor,
+  recordFolderName,
   resolveGitRev,
 } from '../loader';
 
@@ -193,6 +195,100 @@ describe('loading a ledger directory', () => {
   });
 });
 
+describe('loading a ledger kept in range folders', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = scratch('folders');
+  });
+  afterEach(() => removeScratch(dir));
+
+  /**
+   * The example's records numbered 1, 61, 121, … in their range folders.
+   */
+  const folderNames = (count: number) =>
+    Array.from({ length: count }, (_, i) => {
+      const n = 1 + i * 60;
+      return `${recordFolderName(n)}/${String(n).padStart(4, '0')}-r.alr.json`;
+    });
+
+  it('names a range folder after the hundred its numbers are in', () => {
+    expect(recordFolderName(1)).toBe('0000-0099');
+    expect(recordFolderName(236)).toBe('0200-0299');
+    expect(recordFolderName(1000)).toBe('1000-1099');
+    expect(recordFolderName(7, 2)).toBe('00-99');
+    expect(recordFolderFor('0236-with-core.alr.json')).toBe('0200-0299');
+  });
+
+  it('loads records across range folders in number order, with the same head as flat', () => {
+    const l = exampleLedger();
+    const names = folderNames(l.records.length);
+    const a = writeLedgerDir(dir, l, names);
+    const loaded = loadLedgerDir(a);
+    expect(loaded.issues).toEqual([]);
+    expect(head(loaded.ledger)).toBe(exampleHeads().last);
+    expect(loaded.files).toEqual(names);
+    expect(loaded.layout).toBe('folders');
+    expect(loadLedgerDir(writeLedgerDir(scratch('flat'), l)).layout).toBe(
+      'flat',
+    );
+  });
+
+  it('reports a misplaced record, a folder not named by range, a mixed layout and duplicates across folders', () => {
+    const l = ledger(
+      genesis(),
+      statement({ id: 's1', by: 'bob', stance: 'notes', content: 'one' }),
+      statement({ id: 's2', by: 'bob', stance: 'notes', content: 'two' }),
+      statement({ id: 's3', by: 'bob', stance: 'notes', content: 'three' }),
+    );
+    const a = writeLedgerDir(dir, l, [
+      '0000-0099/0001-g.alr.json',
+      '0000-0099/0150-misplaced.alr.json',
+      '0100-0199/0001-twice.alr.json',
+      '0005-flat.alr.json',
+    ]);
+    mkdirSync(join(a, 'ledger', 'misc'));
+    mkdirSync(join(a, 'ledger', '0100-0150'));
+    const loaded = loadLedgerDir(a);
+    // a misplaced record still loads, so the base comparison sees it
+    expect(loaded.ledger.records).toHaveLength(4);
+    expect(loaded.issues.map((i) => i.reason).sort()).toEqual(
+      [
+        'ledger/0000-0099/0150-misplaced.alr.json is numbered 150, outside its folder 0000-0099; move it to ledger/0100-0199/',
+        'ledger/0100-0199/0001-twice.alr.json is numbered 1, outside its folder 0100-0199; move it to ledger/0000-0099/',
+        'ledger/0100-0150/ is not a range folder (0000-0099, 0100-0199, …); only record files, range folders and dotfiles may be in ledger/',
+        'ledger/misc/ is not a range folder (0000-0099, 0100-0199, …); only record files, range folders and dotfiles may be in ledger/',
+        'ledger/ holds record files both in range folders and directly; keep each in the range folder of its number',
+        'record files 0000-0099/0001-g.alr.json and 0100-0199/0001-twice.alr.json have the same number; renumber one',
+      ].sort(),
+    );
+  });
+
+  it('reads range folders at a git revision, only regular files counting', () => {
+    const r = scratch('git-folders');
+    try {
+      git(r, 'init', '-q');
+      const l = exampleLedger();
+      const a = writeLedgerDir(r, l, folderNames(l.records.length));
+      mkdirSync(join(r, 'shadow'));
+      writeFileSync(join(r, 'shadow', 'x.alr.json'), '{}');
+      symlinkSync(
+        '../../../shadow/x.alr.json',
+        join(a, 'ledger', '0000-0099', '0099-linked.alr.json'),
+      );
+      git(r, 'add', '.');
+      git(r, 'commit', '-q', '-m', 'folders');
+      const loaded = loadLedgerAtGitRev(r, 'HEAD', '.assurance')!;
+      expect(head(loaded.ledger)).toBe(exampleHeads().last);
+      expect(loaded.layout).toBe('folders');
+      expect(loaded.issues.map((i) => i.reason)).toEqual([
+        'ledger/0000-0099/0099-linked.alr.json is a symlink; only regular files may be in ledger/',
+      ]);
+    } finally {
+      removeScratch(r);
+    }
+  });
+});
+
 describe('loading a single-file ledger', () => {
   let dir: string;
   beforeEach(() => {
@@ -330,7 +426,7 @@ describe('loading a ledger at a git revision', () => {
       ]);
       expect(loaded.issues.map((i) => i.reason)).toEqual([
         'ledger/0004-linked.alr.json is a symlink; only regular files may be in ledger/',
-        'ledger/0005-dir.alr.json is a directory; only regular files may be in ledger/',
+        'ledger/0005-dir.alr.json/ is not a range folder (0000-0099, 0100-0199, …); only record files, range folders and dotfiles may be in ledger/',
       ]);
 
       // a symlinked ledger/ is an issue (no records); a symlinked manifest can't load

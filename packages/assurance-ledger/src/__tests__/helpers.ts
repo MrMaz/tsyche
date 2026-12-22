@@ -7,7 +7,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { filesBinding, tsBinding } from '../bindings';
 import { decisionDigest, statementDigest } from '../digest';
@@ -218,6 +218,7 @@ export function removeScratch(dir: string) {
 
 /**
  * Write a ledger as a `.assurance` directory under `dir`; returns the `.assurance` path.
+ * A name may include a folder (`0000-0099/0001-x.alr.json`), which is created.
  */
 export function writeLedgerDir(
   dir: string,
@@ -233,7 +234,9 @@ export function writeLedgerDir(
   l.records.forEach((r, i) => {
     const name =
       names?.[i] ?? `${String(i + 1).padStart(4, '0')}-core-${r.id}.alr.json`;
-    writeFileSync(join(a, 'ledger', name), `${JSON.stringify(r, null, 2)}\n`);
+    const file = join(a, 'ledger', name);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, `${JSON.stringify(r, null, 2)}\n`);
   });
   return a;
 }

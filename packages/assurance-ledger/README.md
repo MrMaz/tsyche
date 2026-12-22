@@ -143,7 +143,7 @@ write three small files, then `accept` adds the first record.
    npx assurance-ledger check
    ```
 
-   `accept` writes `.assurance/ledger/0001-start-the-billing-ledger.alr.json` and deletes
+   `accept` writes `.assurance/ledger/0000-0099/0001-start-the-billing-ledger.alr.json` and deletes
    the draft. `check` prints a line starting `PASS  billing: 1 records` and exits 0.
 
 Commit `.assurance/`. From here on, draft records with `new` (see
@@ -250,8 +250,8 @@ origin/main,main`).
 - `--change-rev <rev>` reads the change's ledger from a git revision instead of the
   working tree. It works with or without a base.
   - The config still comes from the working tree, and the ledger path must exist there.
-  - Only regular files count. A symlink, directory or submodule in `ledger/` is an
-    invariant 1 failure. A symlinked `ledger.json` cannot load (exit 2). The same holds
+  - Only regular files count. A symlink or submodule in `ledger/`, or a folder that
+    isn't a range folder, is an invariant 1 failure. A symlinked `ledger.json` cannot load (exit 2). The same holds
     for a base read with `--base-rev` or `--target`.
   - A revision that doesn't resolve, or has no ledger at that path, is an error (exit 2).
   - The summary shows it as `change <rev> (<sha>)`.
@@ -280,19 +280,34 @@ origin/main,main`).
 | 1         | fails                                        | the ledger has problems (reported on stderr) | refused (stderr says why) |
 | 2         | usage, load, configuration or internal error | same                                         | same                      |
 
-Directory layout: each record is one file, `ledger/<n>-<slug>.alr.json`. Only the number
-orders records; the slug carries no meaning. Two files with the same number are an error,
-and so is any other file in `ledger/` (dotfiles such as `.gitkeep` excepted).
+Directory layout: each record is one file, `<n>-<slug>.alr.json`, kept in range folders of
+100 numbers: `ledger/0000-0099/`, `ledger/0100-0199/`, and so on. Only the number orders
+records; the slug and the folder carry no meaning. These are invariant 1 failures:
+
+- two files with the same number, in any folders;
+- a record in a folder whose range doesn't hold its number (it still loads; the message
+  names the right folder);
+- a folder that isn't a range folder, and any other file (dotfiles such as `.gitkeep`
+  excepted).
 
 ```
 .assurance/
   ledger.json                          {"assuranceLedger":"0.1","namespace":"billing"}
   config.json                          optional: data-only config (or config.mjs, not both)
   ledger/
-    0001-start-the-billing-ledger.alr.json
-    0002-round-half-even.alr.json
+    0000-0099/
+      0001-start-the-billing-ledger.alr.json
+      0002-round-half-even.alr.json
+    0100-0199/
+      0100-…
   drafts/                              optional: drafts from `new`; the loader ignores it
 ```
+
+A ledger may instead keep every record file directly in `ledger/` (a flat ledger), but not
+both ways at once. `accept` and `append` follow the layout the ledger has, and a ledger
+with no records starts with range folders. To move a flat ledger into folders, move each
+file into the folder of its number (`git mv`) and commit that alone. The head doesn't
+change, because it is computed over the records, not their paths.
 
 ### Config file
 

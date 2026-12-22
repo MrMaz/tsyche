@@ -16,9 +16,15 @@ export interface LoadedLedger {
    */
   issues: LoadIssue[];
   /**
-   * For a directory ledger: the record file name of each record, in order.
+   * For a directory ledger: the record file of each record, in order, relative
+   * to `ledger/` (`0200-0299/0236-….alr.json` when the records are in range folders).
    */
   files?: string[];
+  /**
+   * For a directory ledger with records: whether they sit directly in
+   * `ledger/` or in range folders (`ledger/0000-0099/`, `ledger/0100-0199/`, …).
+   */
+  layout?: 'flat' | 'folders';
 }
 
 /**
@@ -35,6 +41,42 @@ export class LedgerLoadError extends Error {
  * Record file names: `<digits>-<name>.alr.json`; order is the numeric prefix, and the name carries no meaning.
  */
 export const RECORD_FILE = /^(\d+)-(.+)\.alr\.json$/;
+
+/**
+ * How many record numbers a range folder holds: `ledger/0000-0099/`, `ledger/0100-0199/`, ….
+ */
+export const RECORD_FOLDER_SIZE = 100;
+const RECORD_FOLDER = /^(\d+)-(\d+)$/;
+
+/**
+ * The range folder a record numbered `n` belongs in, its bounds written `width`
+ * digits wide: `recordFolderName(236)` is `0200-0299`.
+ */
+export function recordFolderName(n: number, width = 4): string {
+  const low = Math.floor(n / RECORD_FOLDER_SIZE) * RECORD_FOLDER_SIZE;
+  const pad = (x: number) => String(x).padStart(width, '0');
+  return `${pad(low)}-${pad(low + RECORD_FOLDER_SIZE - 1)}`;
+}
+
+/**
+ * The range folder a record file belongs in, from its number and that number's width.
+ */
+export function recordFolderFor(file: string): string {
+  const m = file.match(RECORD_FILE);
+  if (!m) throw new TypeError(`${file} is not a record file name`);
+  return recordFolderName(Number(m[1]), m[1].length);
+}
+
+/**
+ * The lowest number a range folder name holds, or undefined if it isn't one.
+ */
+function rangeFolderLow(name: string): number | undefined {
+  const m = name.match(RECORD_FOLDER);
+  if (!m) return undefined;
+  const low = Number(m[1]);
+  return recordFolderName(low, m[1].length) === name ? low : undefined;
+}
+
 const MANIFEST_KEYS = new Set([
   '$schema',
   '$comment',
@@ -81,13 +123,99 @@ function manifestFrom(
 }
 
 /**
+ * An entry of a ledger directory: a file, a folder, or something else (named).
+ */
+interface DirEntry {
+  name: string;
+  kind: 'file' | 'dir' | string;
+}
+
+/**
  * Source of the files of a ledger directory: the file system or a git revision.
  */
 interface DirSource {
   exists(rel: string): boolean;
   read(rel: string): Uint8Array;
-  list(rel: string): string[];
+  list(rel: string): DirEntry[];
   label(rel: string): string;
+}
+
+/**
+ * The number of a record file entry, or undefined (with an issue) if it isn't one.
+ */
+function recordNumber(
+  e: DirEntry,
+  rel: string,
+  issues: LoadIssue[],
+): number | undefined {
+  if (e.kind !== 'file') {
+    issues.push({
+      reason: `ledger/${rel} is a ${e.kind}; only regular files may be in ledger/`,
+      file: `ledger/${rel}`,
+    });
+    return undefined;
+  }
+  const m = RECORD_FILE.exec(e.name);
+  if (!m) {
+    issues.push({
+      reason: `ledger/${rel} is not a record file named <digits>-<name>.alr.json; only such files and dotfiles may be in ledger/`,
+      file: `ledger/${rel}`,
+    });
+    return undefined;
+  }
+  return Number(m[1]);
+}
+
+/**
+ * The record files of `ledger/`: directly in it, or one level down in range
+ * folders. Anything else is an issue; a record in the wrong range folder
+ * still loads, so the base comparison sees it.
+ */
+function recordEntries(
+  src: DirSource,
+  issues: LoadIssue[],
+): { entries: { n: number; file: string }[]; flat: boolean; folders: boolean } {
+  const entries: { n: number; file: string }[] = [];
+  let flat = false;
+  let folders = false;
+  for (const e of src.exists('ledger') ? src.list('ledger') : []) {
+    if (e.name.startsWith('.')) continue; // dotfiles such as .gitkeep are allowed and ignored
+    if (e.kind !== 'dir') {
+      const n = recordNumber(e, e.name, issues);
+      if (n === undefined) continue;
+      flat = true;
+      entries.push({ n, file: e.name });
+      continue;
+    }
+    const low = rangeFolderLow(e.name);
+    if (low === undefined) {
+      issues.push({
+        reason: `ledger/${e.name}/ is not a range folder (${recordFolderName(0)}, ${recordFolderName(RECORD_FOLDER_SIZE)}, …); only record files, range folders and dotfiles may be in ledger/`,
+        file: `ledger/${e.name}`,
+      });
+      continue;
+    }
+    for (const f of src.list(`ledger/${e.name}`)) {
+      if (f.name.startsWith('.')) continue;
+      const file = `${e.name}/${f.name}`;
+      const n = recordNumber(f, file, issues);
+      if (n === undefined) continue;
+      folders = true;
+      if (n < low || n >= low + RECORD_FOLDER_SIZE)
+        issues.push({
+          reason: `ledger/${file} is numbered ${n}, outside its folder ${e.name}; move it to ledger/${recordFolderFor(f.name)}/`,
+          file: `ledger/${file}`,
+        });
+      entries.push({ n, file });
+    }
+  }
+  if (flat && folders)
+    issues.push({
+      reason:
+        'ledger/ holds record files both in range folders and directly; keep each in the range folder of its number',
+      file: 'ledger',
+    });
+  return { entries, flat, folders };
 }
 
 /**
@@ -108,35 +236,22 @@ function loadFromSource(src: DirSource): LoadedLedger {
     });
   const head = manifestFrom(manifest.value, src.label('ledger.json'), issues);
 
-  const names = src.exists('ledger') ? src.list('ledger') : [];
-  const entries: { n: number; name: string }[] = [];
-  for (const name of names) {
-    if (name.startsWith('.')) continue; // dotfiles such as .gitkeep are allowed and ignored
-    const m = RECORD_FILE.exec(name);
-    if (!m) {
-      issues.push({
-        reason: `ledger/${name} is not a record file named <digits>-<name>.alr.json; only such files and dotfiles may be in ledger/`,
-        file: `ledger/${name}`,
-      });
-      continue;
-    }
-    entries.push({ n: Number(m[1]), name });
-  }
+  const { entries, folders } = recordEntries(src, issues);
   entries.sort(
-    (a, b) => a.n - b.n || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
+    (a, b) => a.n - b.n || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0),
   );
   for (let k = 1; k < entries.length; k++) {
     if (entries[k].n === entries[k - 1].n) {
       issues.push({
-        reason: `record files ${entries[k - 1].name} and ${entries[k].name} have the same number; renumber one`,
-        file: `ledger/${entries[k].name}`,
+        reason: `record files ${entries[k - 1].file} and ${entries[k].file} have the same number; renumber one`,
+        file: `ledger/${entries[k].file}`,
       });
     }
   }
 
   const records: LedgerRecord[] = [];
   const files: string[] = [];
-  entries.forEach(({ name }, index) => {
+  entries.forEach(({ file: name }, index) => {
     const rel = `ledger/${name}`;
     const parsed = parseBytes(src.read(rel), src.label(rel));
     const id = (parsed.value as { id?: unknown } | null)?.id;
@@ -151,13 +266,20 @@ function loadFromSource(src: DirSource): LoadedLedger {
     records.push(parsed.value as LedgerRecord);
     files.push(name);
   });
-  return { ledger: { ...head, records }, issues, files };
+  return {
+    ledger: { ...head, records },
+    issues,
+    files,
+    ...(entries.length ? { layout: folders ? 'folders' : 'flat' } : {}),
+  };
 }
 
 /**
  * Load a ledger directory: `ledger.json` (namespace and version) plus
  * `ledger/<digits>-<name>.alr.json`, one record per file, ordered by
- * number. `path` may be the `.assurance` directory or a directory containing one.
+ * number. The record files sit directly in `ledger/` or in range folders
+ * (`ledger/0000-0099/`, `ledger/0100-0199/`, …), not both. `path` may be the
+ * `.assurance` directory or a directory containing one.
  */
 export function loadLedgerDir(path: string): LoadedLedger {
   const dir =
@@ -168,7 +290,16 @@ export function loadLedgerDir(path: string): LoadedLedger {
   return loadFromSource({
     exists: (rel) => existsSync(join(dir, rel)),
     read: (rel) => readFileSync(join(dir, rel)),
-    list: (rel) => readdirSync(join(dir, rel)),
+    // A symlink counts as what it points to, as reading it would.
+    list: (rel) =>
+      readdirSync(join(dir, rel)).map((name) => ({
+        name,
+        kind: statSync(join(dir, rel, name), {
+          throwIfNoEntry: false,
+        })?.isDirectory()
+          ? 'dir'
+          : 'file',
+      })),
     label: (rel) => join(dir, rel),
   });
 }
@@ -343,22 +474,11 @@ export function loadLedgerAtGitRev(
   // the ledger is added) holds no ledger yet: an empty base, like a missing path.
   if (!manifest && !ledgerEntry) return null;
   const issues: LoadIssue[] = [];
-  const names: string[] = [];
   if (ledgerEntry && ledgerEntry.type !== 'tree') {
     issues.push({
       reason: `ledger is a ${kindOf(ledgerEntry)}, not a directory`,
       file: 'ledger',
     });
-  } else if (ledgerEntry) {
-    for (const e of treeEntries(repoDir, rev, p('ledger'))) {
-      if (e.name.startsWith('.')) continue; // dotfiles are ignored, as on disk
-      if (isRegular(e)) names.push(e.name);
-      else
-        issues.push({
-          reason: `ledger/${e.name} is a ${kindOf(e)}; only regular files may be in ledger/`,
-          file: `ledger/${e.name}`,
-        });
-    }
   }
   const loaded = loadFromSource({
     exists: (rel) =>
@@ -366,7 +486,11 @@ export function loadLedgerAtGitRev(
         ? ledgerEntry?.type === 'tree'
         : gitObjectType(repoDir, rev, p(rel)) !== undefined,
     read: (rel) => git(repoDir, ['show', `${rev}:${p(rel)}`]),
-    list: () => names,
+    list: (rel) =>
+      treeEntries(repoDir, rev, p(rel)).map((e) => ({
+        name: e.name,
+        kind: isRegular(e) ? 'file' : e.type === 'tree' ? 'dir' : kindOf(e),
+      })),
     label: (rel) => `${rev}:${p(rel)}`,
   });
   return issues.length

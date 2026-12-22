@@ -6,7 +6,7 @@ import {
   readdirSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import type { CoversRun } from '../covers-run';
 import { decisionDigest } from '../digest';
@@ -682,6 +682,53 @@ describe('CLI: drafting, accepting and appending', () => {
     );
   });
   afterEach(() => removeScratch(tmp));
+
+  it('appends into the range folder of the new number when the ledger keeps its records in range folders', () => {
+    const l = evidenceLedger();
+    // numbered up to 0099, so the next record opens 0100-0199
+    const first = 100 - l.records.length;
+    const names = l.records.map((_, i) => {
+      const n = first + i;
+      return `0000-0099/${String(n).padStart(4, '0')}-r.alr.json`;
+    });
+    const folders = writeLedgerDir(scratch('cli-folders'), l, names);
+    writeFileSync(
+      join(folders, 'config.mjs'),
+      `export default { modules: [${BINDING}] };\n`,
+    );
+    try {
+      expect(cli(['check', '--ledger', folders]).code).toBe(0);
+      const draft = join(folders, 'drafts', 'F-9.alr.json');
+      expect(
+        cli([
+          'new',
+          'finding',
+          '--ledger',
+          folders,
+          '--id',
+          'F-9',
+          '--by',
+          'bob',
+          '--stance',
+          'notes',
+          '--content',
+          'Noted.',
+        ]).code,
+      ).toBe(0);
+      const appended = cli(['append', '--ledger', folders, '--draft', draft]);
+      expect(appended.code).toBe(0);
+      expect(appended.out).toMatch(
+        /appended F-9: .*ledger\/0100-0199\/0100-noted\.alr\.json/,
+      );
+      expect(readdirSync(join(folders, 'ledger')).sort()).toEqual([
+        '0000-0099',
+        '0100-0199',
+      ]);
+      expect(cli(['check', '--ledger', folders]).code).toBe(0);
+    } finally {
+      removeScratch(dirname(folders));
+    }
+  });
 
   it('new decision writes a draft with a placeholder; accept refuses it until the placeholder is written', () => {
     const n = cli([
