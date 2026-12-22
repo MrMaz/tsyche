@@ -50,9 +50,9 @@ import { parseJsonDetailed } from './json';
 import {
   type LoadedLedger,
   LedgerLoadError,
-  RECORD_FILE,
   loadLedger,
   loadLedgerAtGitRev,
+  recordFolderFor,
   resolveGitRev,
 } from './loader';
 import {
@@ -1632,14 +1632,16 @@ async function commitDraft(
       after.result.failures,
     );
 
-  const ledgerFolder = join(dir, 'ledger');
-  const names = existsSync(ledgerFolder)
-    ? readdirSync(ledgerFolder).filter((n) => RECORD_FILE.test(n))
-    : [];
+  // A new record follows the ledger's layout; a ledger with no records yet
+  // starts with range folders.
   const name = recordFileName(
-    names,
+    (loaded.files ?? []).map((f) => basename(f)),
     record as unknown as Parameters<typeof recordFileName>[1],
   );
+  const ledgerFolder =
+    loaded.layout === 'flat'
+      ? join(dir, 'ledger')
+      : join(dir, 'ledger', recordFolderFor(name));
   mkdirSync(ledgerFolder, { recursive: true });
   writeFileSync(
     join(ledgerFolder, name),

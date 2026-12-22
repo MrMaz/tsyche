@@ -2,6 +2,11 @@
 
 ## 0.1.0-alpha.2
 
+- **Range folders.** A directory ledger may keep its record files in folders of 100
+  numbers (`ledger/0000-0099/`, `ledger/0100-0199/`, …), read the same from disk and from
+  git. `accept` and `append` follow the ledger's layout, and a new ledger starts with
+  folders. A flat ledger still loads; moving its files into folders leaves the head
+  unchanged.
 - **Fix.** `evidence --exec` removes the temporary folder holding its run files, also
   when a command fails or writes no run file. Before, each run left one behind in the
   system's temporary directory.

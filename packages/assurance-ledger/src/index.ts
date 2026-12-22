@@ -88,6 +88,9 @@ export {
   resolveGitRev,
   LedgerLoadError,
   RECORD_FILE,
+  RECORD_FOLDER_SIZE,
+  recordFolderName,
+  recordFolderFor,
   type LoadedLedger,
 } from './loader';
 export {
