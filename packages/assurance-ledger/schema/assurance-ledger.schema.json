@@ -1,0 +1,960 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/MrMaz/tsyche/main/packages/assurance-ledger/schema/assurance-ledger.schema.json",
+  "title": "Assurance Ledger",
+  "description": "An assurance ledger: an ordered, append-only log of records, each a decision or a statement. Only accepted decisions bind (core §3). A binding may store it as one file per record (#/$defs/record). Records must be I-JSON (RFC 7493); duplicate member names can't be caught by schema validation, so a checker rejects them when parsing (core §4, §6).",
+  "type": "object",
+  "required": ["assuranceLedger", "namespace", "records"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "$comment": {
+      "type": "string"
+    },
+    "assuranceLedger": {
+      "const": "0.1",
+      "description": "Version of the Assurance Ledger Core this ledger follows."
+    },
+    "namespace": {
+      "$ref": "#/$defs/name",
+      "description": "Prefix for this ledger's ids when referenced from outside: namespace/id. Belongs to the ledger, not to any record, and never changes (core §4)."
+    },
+    "records": {
+      "type": "array",
+      "description": "In order. Records are never edited or removed.",
+      "items": {
+        "$ref": "#/$defs/record"
+      }
+    }
+  },
+  "$defs": {
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$"
+    },
+    "id": {
+      "type": "string",
+      "description": "Unique in the ledger and never reused; claims, decisions and statements share one id space. Opaque to the core. `unknown` is reserved.",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+      "not": {
+        "const": "unknown"
+      }
+    },
+    "ref": {
+      "type": "string",
+      "description": "An id in this ledger.",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+    },
+    "foreignRef": {
+      "type": "string",
+      "description": "A claim in another ledger, as namespace/id. Allowed only in a claim's dependsOn; recorded, not resolved, by the core. A checker refuses one whose namespace is the ledger's own (core §6), which the schema cannot express.",
+      "pattern": "^[a-z][a-z0-9-]*/[A-Za-z0-9][A-Za-z0-9._-]*$"
+    },
+    "locator": {
+      "type": "string",
+      "description": "Points at something outside the ledger (code, a test, a token, a model element). A binding module defines each scheme; the core reserves claim:<id>. Otherwise opaque to the core.",
+      "pattern": "^[a-z][a-z0-9+.-]*:.+$"
+    },
+    "digest": {
+      "type": "string",
+      "description": "Content hash, algorithm-prefixed. One whose algorithm is sha256 SHOULD be 64 lowercase hex digits, as a record digest is (core §4).",
+      "pattern": "^[a-z0-9]+:[A-Fa-f0-9]{16,}$"
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "description": "An RFC 3339 date-time with an offset (`Z` or ±hh:mm): month 01–12, day 01–31, hour 00–23, minute 00–59, second 00–60 (60 for a leap second), offset hours 00–23 and minutes 00–59. The pattern enforces this, since `format` is an annotation by default in 2020-12; whether the day exists in its month (no 30 February) is left to the `date-time` format check.",
+      "pattern": "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])T([01]\\d|2[0-3]):[0-5]\\d:([0-5]\\d|60)(\\.\\d+)?(Z|[+-]([01]\\d|2[0-3]):[0-5]\\d)$"
+    },
+    "ext": {
+      "type": "object",
+      "description": "Module fields, keyed by module id. A checker keeps fields it doesn't know.",
+      "propertyNames": {
+        "$ref": "#/$defs/name"
+      },
+      "additionalProperties": {
+        "type": "object"
+      }
+    },
+    "proof": {
+      "type": "object",
+      "description": "Something a proof-scheme module can verify: a signature, a platform-attested review, a token. Required on acceptances only when the ledger requires a proof scheme; on statements and approvals a missing or failing proof is never a failure (core §5).",
+      "required": ["scheme", "value"],
+      "additionalProperties": false,
+      "properties": {
+        "scheme": {
+          "type": "string",
+          "examples": ["ssh-sig", "sigstore", "github-review"],
+          "description": "The id of the required proof-scheme module that verifies this proof (core §4, §6)."
+        },
+        "value": {
+          "type": "string"
+        }
+      }
+    },
+    "principal": {
+      "type": "object",
+      "description": "Whoever acts. An agent or service doesn't name a human as author, acceptor or approver unless that human directed it (core §4, §10).",
+      "required": ["id", "kind"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "kind": {
+          "enum": ["human", "agent", "service"]
+        },
+        "identity": {
+          "$ref": "#/$defs/identity",
+          "description": "Optional. An account or key, used only by a proof scheme the ledger requires (core §4)."
+        }
+      }
+    },
+    "claim": {
+      "type": "object",
+      "description": "One commitment, written as a sentence. This is a claim's content; it only exists inside a decision or a proposal (core §4).",
+      "required": ["text", "consequence"],
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/locator"
+            },
+            {
+              "not": {
+                "pattern": "^claim:"
+              }
+            }
+          ],
+          "description": "Optional. Where a copy of the text (its mirror) is kept outside the ledger. The ledger's text is the commitment; the mirror is a cache a checker compares against it (core §4, §5)."
+        },
+        "consequence": {
+          "enum": [1, 2, 3, 4],
+          "description": "1 minor, 2 contained, 3 serious, 4 severe (core §4). Recorded by the core; modules give it effect."
+        },
+        "subjects": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/locator"
+          },
+          "uniqueItems": true,
+          "description": "What the claim constrains. Required while enforced."
+        },
+        "enforced": {
+          "type": "boolean",
+          "default": true,
+          "description": "false: decided and binding, but not required to hold yet (not built, not checked, or suspended)."
+        },
+        "dependsOn": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ref"
+              },
+              {
+                "$ref": "#/$defs/foreignRef"
+              }
+            ]
+          },
+          "uniqueItems": true,
+          "description": "Claims this one relies on, including assumptions written as claims: an id in this ledger, or namespace/id for a claim in another ledger, which the core records but does not resolve (core §4). The evidence module gives it effect."
+        },
+        "ext": {
+          "$ref": "#/$defs/ext"
+        }
+      },
+      "if": {
+        "properties": {
+          "enforced": {
+            "const": false
+          }
+        },
+        "required": ["enforced"]
+      },
+      "then": {},
+      "else": {
+        "required": ["subjects"],
+        "properties": {
+          "subjects": {
+            "minItems": 1
+          }
+        }
+      }
+    },
+    "decision": {
+      "type": "object",
+      "description": "A record, and the only thing that settles a claim. Enters the ledger once accepted; never edited after. A decision with none of settles, answers and sets binds nothing and records a decision in history (core §4).",
+      "required": ["type", "id", "at", "acceptedBy"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "decision"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "at": {
+          "$ref": "#/$defs/timestamp",
+          "description": "When the decision was made, as its writer asserts it. Informational: the ledger's order is the order of records, not of these times. In the decision's digest, so acceptances carry it (core §4)."
+        },
+        "title": {
+          "type": "string",
+          "description": "Context only; not binding."
+        },
+        "settles": {
+          "type": "array",
+          "description": "For each claim affected: its full new content, or its withdrawal.",
+          "items": {
+            "type": "object",
+            "required": ["claim"],
+            "additionalProperties": false,
+            "properties": {
+              "claim": {
+                "$ref": "#/$defs/id"
+              },
+              "content": {
+                "$ref": "#/$defs/claim"
+              },
+              "withdraw": {
+                "const": true
+              },
+              "supersedes": {
+                "$ref": "#/$defs/id",
+                "description": "The decision that currently settles this claim. Supersession is per claim: the superseded decision stays in force for any other claims it settles."
+              },
+              "because": {
+                "type": "string",
+                "minLength": 1,
+                "description": "The new information or changed circumstance that justifies changing this claim."
+              }
+            },
+            "oneOf": [
+              {
+                "required": ["content"],
+                "not": {
+                  "required": ["withdraw"]
+                }
+              },
+              {
+                "required": ["withdraw"],
+                "not": {
+                  "required": ["content"]
+                }
+              }
+            ],
+            "description": "One claim: its full new content, or its withdrawal. When the claim is already settled, supersedes and because are required.",
+            "dependentRequired": {
+              "supersedes": ["because"],
+              "because": ["supersedes"]
+            }
+          }
+        },
+        "answers": {
+          "type": "array",
+          "description": "Statements this decision closes. One decision can answer many.",
+          "items": {
+            "type": "object",
+            "required": ["statement", "outcome", "reason"],
+            "additionalProperties": false,
+            "properties": {
+              "statement": {
+                "$ref": "#/$defs/ref"
+              },
+              "outcome": {
+                "enum": ["accepted", "declined"]
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1
+              },
+              "claim": {
+                "$ref": "#/$defs/id",
+                "description": "For an accepted proposal: the claim it became, the proposal's `about` when it has one, which the same decision settles or withdraws (core §6). Never on a declined answer; the schema can't tell a proposal from other statements, so the checker enforces the rest."
+              },
+              "duplicateOf": {
+                "$ref": "#/$defs/ref",
+                "description": "An earlier decision that answered the same question (core §4)."
+              }
+            },
+            "if": {
+              "properties": {
+                "outcome": {
+                  "const": "declined"
+                }
+              }
+            },
+            "then": {
+              "not": {
+                "required": ["claim"]
+              }
+            }
+          }
+        },
+        "sets": {
+          "type": "object",
+          "description": "Changes to the roster or the required modules.",
+          "additionalProperties": false,
+          "properties": {
+            "roster": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "add": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/principal"
+                  }
+                },
+                "remove": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/id"
+                  }
+                }
+              }
+            },
+            "modules": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "require": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "description": "A module as id@version (core §4).",
+                    "pattern": "^[a-z][a-z0-9-]*@[0-9][A-Za-z0-9.+-]*$"
+                  }
+                },
+                "drop": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "description": "A module id (core §4).",
+                    "pattern": "^[a-z][a-z0-9-]*$"
+                  }
+                }
+              },
+              "description": "Modules the ledger requires, including its bindings and any proof scheme (core §8)."
+            }
+          }
+        },
+        "acceptedBy": {
+          "type": "array",
+          "description": "At least one acceptance. Each names a human and carries this decision's digest (taken without acceptedBy); a proof is optional unless the ledger requires a proof scheme. Drafts are kept outside the ledger.",
+          "items": {
+            "$ref": "#/$defs/approval"
+          },
+          "minItems": 1
+        },
+        "ext": {
+          "$ref": "#/$defs/ext"
+        },
+        "context": {
+          "type": "string",
+          "description": "The narrative: background, options considered, reasoning. Context only; not binding."
+        }
+      }
+    },
+    "statement": {
+      "type": "object",
+      "description": "Anything a principal says about a claim. Never settles anything.",
+      "required": ["type", "id", "at", "by", "stance"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "statement"
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "by": {
+          "description": "Who made it: the principal that actually made the statement, even when a human directed the work, or unknown (core §4).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "const": "unknown"
+            }
+          ]
+        },
+        "proof": {
+          "$ref": "#/$defs/proof",
+          "description": "Optional proof that `by` made it; checked only if the ledger requires a proof scheme."
+        },
+        "via": {
+          "$ref": "#/$defs/id",
+          "description": "The principal that relayed it (an adapter). Never the author."
+        },
+        "about": {
+          "$ref": "#/$defs/ref",
+          "description": "The claim concerned. Omitted when proposing a new claim."
+        },
+        "stance": {
+          "enum": ["supports", "opposes", "proposes", "notes"],
+          "description": "supports: it holds (evidence). opposes: it doesn't (an objection). proposes: it should be settled, changed or withdrawn. notes: anything else."
+        },
+        "content": {
+          "type": "string",
+          "description": "What was found or said, in plain language."
+        },
+        "proposal": {
+          "type": "object",
+          "description": "For stance proposes: what should be settled.",
+          "required": ["reason"],
+          "additionalProperties": false,
+          "properties": {
+            "content": {
+              "$ref": "#/$defs/claim"
+            },
+            "withdraw": {
+              "const": true
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The new information."
+            }
+          },
+          "oneOf": [
+            {
+              "required": ["content"],
+              "not": {
+                "required": ["withdraw"]
+              }
+            },
+            {
+              "required": ["withdraw"],
+              "not": {
+                "required": ["content"]
+              }
+            }
+          ]
+        },
+        "examined": {
+          "$ref": "#/$defs/examinedList",
+          "description": "Optional: what the statement is based on, pinned by digest (core §4)."
+        },
+        "origin": {
+          "type": "object",
+          "description": "Where it was imported from. Imports never settle anything.",
+          "required": ["source", "key", "digest"],
+          "additionalProperties": false,
+          "properties": {
+            "source": {
+              "type": "string",
+              "examples": ["jira:acme", "sysml:models/brake", "junit:ci"]
+            },
+            "key": {
+              "type": "string",
+              "description": "The item's stable id in the source."
+            },
+            "digest": {
+              "$ref": "#/$defs/digest"
+            }
+          }
+        },
+        "replaces": {
+          "$ref": "#/$defs/id",
+          "description": "An earlier statement by the same principal, which this one replaces."
+        },
+        "at": {
+          "$ref": "#/$defs/timestamp",
+          "description": "When the statement was made, as its writer asserts it; for an import, when the source made it, where known. Informational: the ledger's order is the order of records, not of these times. In the statement's digest, so approvals carry it (core §4)."
+        },
+        "ext": {
+          "$ref": "#/$defs/ext"
+        },
+        "approvedBy": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/approval"
+          },
+          "description": "On a statement by an agent or service: humans who approved it, each carrying the statement's digest (taken without proof and approvedBy), with a proof where the ledger requires a proof scheme. Makes the statement assisted (core §4, §5). Ignored on a human's statement; an approval by a principal that isn't human counts for nothing."
+        },
+        "until": {
+          "type": "string",
+          "format": "date",
+          "description": "Optional: an RFC 3339 full-date after which modules may treat the statement as lapsed. The core does not fix its time zone. The pattern enforces the form, since `format` is an annotation by default in 2020-12.",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "stance": {
+                "enum": ["supports", "opposes"]
+              }
+            }
+          },
+          "then": {
+            "required": ["about"]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "stance": {
+                "const": "proposes"
+              }
+            }
+          },
+          "then": {
+            "required": ["proposal"]
+          },
+          "else": {
+            "not": {
+              "required": ["proposal"]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "stance": {
+                "const": "notes"
+              }
+            }
+          },
+          "then": {
+            "required": ["content"]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "stance": {
+                "const": "proposes"
+              },
+              "proposal": {
+                "required": ["withdraw"]
+              }
+            },
+            "required": ["proposal"]
+          },
+          "then": {
+            "required": ["about"]
+          }
+        }
+      ]
+    },
+    "approval": {
+      "type": "object",
+      "required": ["principal", "digest"],
+      "additionalProperties": false,
+      "properties": {
+        "principal": {
+          "$ref": "#/$defs/id"
+        },
+        "digest": {
+          "$ref": "#/$defs/recordDigest"
+        },
+        "proof": {
+          "$ref": "#/$defs/proof"
+        }
+      },
+      "description": "A human taking responsibility for a decision, or approving a statement: who, and the record's digest. On an acceptance, a proof is required only when the ledger requires a proof scheme; on an approval, one without a valid proof simply doesn't count there (core §5)."
+    },
+    "examinedList": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["locator", "digest"],
+        "additionalProperties": false,
+        "properties": {
+          "locator": {
+            "$ref": "#/$defs/locator"
+          },
+          "digest": {
+            "$ref": "#/$defs/digest"
+          }
+        }
+      }
+    },
+    "brief": {
+      "type": "object",
+      "description": "What whoever does the work gets before starting (core §5).",
+      "required": ["locators", "claims", "declined"],
+      "additionalProperties": false,
+      "properties": {
+        "locators": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/locator"
+          }
+        },
+        "claims": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/briefItem"
+          }
+        },
+        "declined": {
+          "type": "array",
+          "description": "Declined proposals whose claim or proposed subjects match, with the decision and reason.",
+          "items": {
+            "type": "object",
+            "required": [
+              "statement",
+              "at",
+              "decision",
+              "decisionAt",
+              "reason",
+              "by",
+              "tier"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "statement": {
+                "$ref": "#/$defs/ref"
+              },
+              "at": {
+                "$ref": "#/$defs/timestamp",
+                "description": "The proposal's `at`."
+              },
+              "decision": {
+                "$ref": "#/$defs/ref"
+              },
+              "decisionAt": {
+                "$ref": "#/$defs/timestamp",
+                "description": "The declining decision's `at`."
+              },
+              "reason": {
+                "type": "string"
+              },
+              "claim": {
+                "$ref": "#/$defs/ref"
+              },
+              "by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/id"
+                  },
+                  {
+                    "const": "unknown"
+                  }
+                ]
+              },
+              "tier": {
+                "$ref": "#/$defs/tier"
+              },
+              "proposal": {
+                "type": "object",
+                "description": "For stance proposes: what should be settled.",
+                "required": ["reason"],
+                "additionalProperties": false,
+                "properties": {
+                  "content": {
+                    "$ref": "#/$defs/claim"
+                  },
+                  "withdraw": {
+                    "const": true
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The new information."
+                  }
+                },
+                "oneOf": [
+                  {
+                    "required": ["content"],
+                    "not": {
+                      "required": ["withdraw"]
+                    }
+                  },
+                  {
+                    "required": ["withdraw"],
+                    "not": {
+                      "required": ["content"]
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "open": {
+          "type": "array",
+          "description": "Open proposals and objections that match but whose claim isn't listed in `claims`, such as proposals for new claims (core §5).",
+          "items": {
+            "$ref": "#/$defs/openItem"
+          }
+        }
+      }
+    },
+    "checkerResult": {
+      "type": "object",
+      "description": "A checker's output (core §6, §10). `pass` means the ledger is intact. Modules add their own reports under `ext`.",
+      "required": ["pass", "inputs", "failures", "mirrors"],
+      "additionalProperties": false,
+      "properties": {
+        "pass": {
+          "type": "boolean",
+          "description": "The ledger satisfies the invariants (core §6). Says nothing about whether claims hold."
+        },
+        "inputs": {
+          "type": "object",
+          "description": "The heads at the base and after the change, the change, any expected head, the outside state mirrors were read from (core §6), and any other inputs.",
+          "additionalProperties": {
+            "$ref": "#/$defs/digest"
+          },
+          "properties": {
+            "baseHead": {
+              "$ref": "#/$defs/head",
+              "description": "The head at the base (core §6)."
+            },
+            "head": {
+              "$ref": "#/$defs/head",
+              "description": "The head after the change (core §4, §6)."
+            },
+            "change": {
+              "$ref": "#/$defs/digest",
+              "description": "SHA-256 over the JCS form of the JSON array of the change's records (core §6)."
+            },
+            "expectedHead": {
+              "$ref": "#/$defs/head",
+              "description": "A head given instead of the base; the base is the records up to the point with that head, or invariant 1 fails (core §6)."
+            },
+            "outsideState": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The outside state mirrors were read from (core §5, §6): its digest, or a name when it has none. Omitted when none was given."
+            }
+          },
+          "required": ["head"]
+        },
+        "failures": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["reason"],
+            "additionalProperties": false,
+            "properties": {
+              "invariant": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 4
+              },
+              "profile": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "record": {
+                "$ref": "#/$defs/ref"
+              },
+              "module": {
+                "type": "string",
+                "description": "A required module the checker lacks (core §6)."
+              }
+            },
+            "anyOf": [
+              {
+                "required": ["invariant"]
+              },
+              {
+                "required": ["profile"]
+              },
+              {
+                "required": ["module"]
+              }
+            ]
+          }
+        },
+        "ext": {
+          "$ref": "#/$defs/ext"
+        },
+        "mirrors": {
+          "type": "array",
+          "description": "One entry for each settled claim with a source, with its mirror status (core §5). Empty when there are none. Reported; never a failure in the core.",
+          "items": {
+            "type": "object",
+            "required": ["claim", "status"],
+            "additionalProperties": false,
+            "properties": {
+              "claim": {
+                "$ref": "#/$defs/ref"
+              },
+              "status": {
+                "$ref": "#/$defs/mirrorStatus"
+              }
+            }
+          }
+        }
+      }
+    },
+    "record": {
+      "description": "One record: a decision or a statement. Validates a single record file when a ledger is stored one file per record.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/decision"
+        },
+        {
+          "$ref": "#/$defs/statement"
+        }
+      ]
+    },
+    "identity": {
+      "type": "object",
+      "required": ["scheme", "value"],
+      "additionalProperties": false,
+      "description": "An account or key a proof scheme verifies against: a platform account, a signing key, an OIDC subject.",
+      "properties": {
+        "scheme": {
+          "type": "string",
+          "examples": ["github", "ssh-key", "oidc"]
+        },
+        "value": {
+          "type": "string"
+        }
+      }
+    },
+    "tier": {
+      "enum": ["human", "assisted", "autonomous", "unattributed"]
+    },
+    "briefItem": {
+      "type": "object",
+      "required": ["claim", "decision", "decisionAt"],
+      "additionalProperties": false,
+      "description": "One settled or withdrawn claim in a brief (core §5).",
+      "properties": {
+        "claim": {
+          "$ref": "#/$defs/ref"
+        },
+        "content": {
+          "$ref": "#/$defs/claim"
+        },
+        "decision": {
+          "$ref": "#/$defs/ref"
+        },
+        "decisionAt": {
+          "$ref": "#/$defs/timestamp",
+          "description": "The settling decision's `at`."
+        },
+        "open": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/openItem"
+          }
+        },
+        "ext": {
+          "$ref": "#/$defs/ext"
+        },
+        "withdrawn": {
+          "const": true
+        },
+        "mirror": {
+          "$ref": "#/$defs/mirrorStatus",
+          "description": "For a settled claim with a source: its mirror status; not-checked when the brief was built without outside state (core §5)."
+        }
+      },
+      "oneOf": [
+        {
+          "required": ["content"],
+          "not": {
+            "required": ["withdrawn"]
+          }
+        },
+        {
+          "required": ["withdrawn"],
+          "not": {
+            "required": ["content"]
+          }
+        }
+      ]
+    },
+    "recordDigest": {
+      "type": "string",
+      "description": "SHA-256 of a record's JCS form (core §4).",
+      "pattern": "^sha256:[a-f0-9]{64}$"
+    },
+    "openItem": {
+      "type": "object",
+      "required": ["statement", "at", "stance", "by", "tier"],
+      "additionalProperties": false,
+      "properties": {
+        "statement": {
+          "$ref": "#/$defs/ref"
+        },
+        "at": {
+          "$ref": "#/$defs/timestamp",
+          "description": "The statement's `at`."
+        },
+        "stance": {
+          "enum": ["opposes", "proposes"]
+        },
+        "about": {
+          "$ref": "#/$defs/ref"
+        },
+        "proposal": {
+          "type": "object",
+          "description": "For stance proposes: what should be settled.",
+          "required": ["reason"],
+          "additionalProperties": false,
+          "properties": {
+            "content": {
+              "$ref": "#/$defs/claim"
+            },
+            "withdraw": {
+              "const": true
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The new information."
+            }
+          },
+          "oneOf": [
+            {
+              "required": ["content"],
+              "not": {
+                "required": ["withdraw"]
+              }
+            },
+            {
+              "required": ["withdraw"],
+              "not": {
+                "required": ["content"]
+              }
+            }
+          ]
+        },
+        "by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "const": "unknown"
+            }
+          ]
+        },
+        "tier": {
+          "$ref": "#/$defs/tier"
+        }
+      }
+    },
+    "mirrorStatus": {
+      "enum": ["matches", "drifted", "missing", "not-checked"],
+      "description": "How a claim's mirror compares with its text (core §5)."
+    },
+    "head": {
+      "type": "string",
+      "pattern": "^sha256:[a-f0-9]{64}$",
+      "description": "A head (core §4): a running digest a checker computes over the ledger's records up to a point."
+    }
+  }
+}

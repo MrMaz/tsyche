@@ -1,0 +1,31 @@
+# Changelog
+
+## 0.1.0-alpha.1
+
+First release. Alpha: it tracks the Assurance Ledger Core v0.1 draft, and both may change.
+
+- **Checker.** `assurance-ledger check` checks a ledger against the four invariants. The
+  base comes from a git revision (`--base-rev`), the merge base with a target branch
+  (`--target`) or a recorded head (`--expected-head`). `--change-rev` reads the change's
+  ledger from a git revision too.
+- **Head, brief, mirrors.** `head` prints the ledger's head. `brief` lists the claims and
+  the open proposals and objections that apply to given locators or to the changed files. Mirror status is
+  reported with `--outside`.
+- **Drafting.** `new decision`, `new proposal` and `new finding` write drafts. `accept`
+  and `append` add them as the next numbered record file.
+- **Covers and evidence.** `covers()` declares the claims a test covers. A vitest reporter
+  writes each run to a file. `evidence` checks a run against the ledger: uncovered and
+  failing claims, invalid covers, subjects that don't resolve and duplicate fingerprints.
+  Profiles add project rules; they can't waive one.
+- **Report.** `report`, or `evidence --report`, renders a markdown summary meant to be
+  committed.
+- **Config.** `config.json` is data only. `config.mjs` registers bindings, proof schemes
+  and profiles.
+- **Provisional bindings.** `files-provisional@0.1` and `ts-provisional@0.1`, registered
+  only on request.
+- **Schemas.** JSON Schemas for the ledger, the checker result, the brief, the run file
+  and the evidence result ship in `schema/`.
+- **CI gate.** A reusable GitHub workflow, `.github/workflows/assurance-gate.yml` in the
+  tsyche repository.
+- **API.** The same functions are exported for programmatic use, with ESM and CommonJS
+  builds and types.

@@ -1,0 +1,124 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/MrMaz/tsyche/main/packages/assurance-ledger/schema/evidence-result.schema.json",
+  "title": "Evidence result",
+  "description": "The result of checking one covers run against a ledger. pass is true when there are no findings.",
+  "type": "object",
+  "required": ["pass", "inputs", "subjects", "findings"],
+  "additionalProperties": false,
+  "properties": {
+    "pass": { "type": "boolean" },
+    "inputs": {
+      "type": "object",
+      "required": ["head", "runId", "time", "cases", "profiles"],
+      "additionalProperties": false,
+      "properties": {
+        "head": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$",
+          "description": "The ledger's head."
+        },
+        "runId": { "type": "string", "minLength": 1 },
+        "time": { "type": "string", "format": "date-time" },
+        "cases": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Number of cases in the run."
+        },
+        "profiles": {
+          "type": "array",
+          "description": "The profiles applied, as id@version, in order.",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*@[0-9][A-Za-z0-9.+-]*$"
+          }
+        }
+      }
+    },
+    "subjects": {
+      "type": "array",
+      "description": "Every settled claim (not withdrawn) in ledger order, then every open proposal in ledger order.",
+      "items": {
+        "type": "object",
+        "required": ["kind", "id", "required", "status", "passing", "failing"],
+        "additionalProperties": false,
+        "properties": {
+          "kind": { "enum": ["claim", "proposal"] },
+          "id": { "$ref": "#/$defs/id" },
+          "decision": {
+            "$ref": "#/$defs/id",
+            "description": "For a claim: its latest settling decision."
+          },
+          "required": {
+            "type": "boolean",
+            "description": "Whether a passing cover is required."
+          },
+          "status": {
+            "enum": ["covered", "uncovered", "failing", "untested"],
+            "description": "covered: a passing cover and no failing one; failing: a failing cover; uncovered: required, with no cover; untested: not required, with no cover."
+          },
+          "passing": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/caseRef" }
+          },
+          "failing": { "type": "array", "items": { "$ref": "#/$defs/caseRef" } }
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["kind", "reason"],
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "uncovered",
+              "failing",
+              "invalid-cover",
+              "unresolved-subject",
+              "duplicate-fingerprint",
+              "profile"
+            ],
+            "description": "uncovered: a required subject has no passing cover; failing: a required subject has a failing cover; invalid-cover: a cover names an id that is not a settled claim or an open proposal; unresolved-subject: a subject of a settled, enforced claim doesn't resolve through its binding; duplicate-fingerprint: an open note or objection has the fingerprint of an earlier open one; profile: a profile's own finding."
+          },
+          "reason": { "type": "string", "minLength": 1 },
+          "subject": { "$ref": "#/$defs/id" },
+          "case": { "$ref": "#/$defs/caseRef" },
+          "profile": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*@[0-9][A-Za-z0-9.+-]*$"
+          }
+        }
+      }
+    },
+    "notChecked": {
+      "type": "array",
+      "description": "Subject locators of settled, enforced claims that no binding could check, and why. Not findings: listed so an unchecked subject is never mistaken for a resolved one.",
+      "items": {
+        "type": "object",
+        "required": ["subject", "locator", "reason"],
+        "additionalProperties": false,
+        "properties": {
+          "subject": { "$ref": "#/$defs/id" },
+          "locator": { "type": "string", "minLength": 1 },
+          "reason": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
+    "caseRef": {
+      "type": "object",
+      "required": ["file", "name"],
+      "additionalProperties": false,
+      "properties": {
+        "file": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "project": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}

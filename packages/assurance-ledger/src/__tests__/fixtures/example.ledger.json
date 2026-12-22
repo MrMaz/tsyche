@@ -1,0 +1,210 @@
+{
+  "$comment": "Example ledger. Decision digests are real (SHA-256 over JCS; exact for this data). No proof scheme is required, so acceptances are attribution. The coder agent's statements have no approval, so their tier is autonomous; marshall's is human. s4 is imported, so its `at` is when the issue was opened, earlier than the records before it; position, not `at`, is the order. Head of the empty ledger: sha256:e8c5d321075fbf3fed59d34641c282f602427d95dab0e65e2c22da7984fa5f21; head after d4: sha256:954d08ef47eea3fdd556104cacac4be88e3b568ef1447acdcfec31f7c811ebce.",
+  "$schema": "./assurance-ledger.schema.json",
+  "assuranceLedger": "0.1",
+  "namespace": "membrane",
+  "records": [
+    {
+      "type": "decision",
+      "id": "d1",
+      "at": "2026-11-18T10:00:00-05:00",
+      "title": "Initial commitments and roster",
+      "sets": {
+        "roster": {
+          "add": [
+            {
+              "id": "marshall",
+              "kind": "human",
+              "identity": {
+                "scheme": "github",
+                "value": "mrmaz"
+              }
+            },
+            {
+              "id": "ci",
+              "kind": "service",
+              "identity": {
+                "scheme": "oidc",
+                "value": "repo:tsyche/membrane:ref:refs/heads/main"
+              }
+            },
+            {
+              "id": "coder",
+              "kind": "agent",
+              "identity": {
+                "scheme": "github",
+                "value": "tsyche-coder[bot]"
+              }
+            }
+          ]
+        },
+        "modules": {
+          "require": ["ts@0.1", "files@0.1"]
+        }
+      },
+      "settles": [
+        {
+          "claim": "c1",
+          "content": {
+            "text": "A pipeline's input is frozen before the first step runs; a step that tries to mutate it throws.",
+            "consequence": 3,
+            "subjects": ["ts:@tsyche/membrane#Pipeline.run"],
+            "ext": {
+              "categories": {
+                "category": "behavior"
+              }
+            }
+          }
+        },
+        {
+          "claim": "c2",
+          "content": {
+            "text": "The package has no runtime dependencies.",
+            "consequence": 2,
+            "subjects": ["file:package.json"],
+            "ext": {
+              "categories": {
+                "category": "standard"
+              }
+            }
+          }
+        },
+        {
+          "claim": "c3",
+          "content": {
+            "text": "A pipeline can be cancelled with an AbortSignal; cancelled steps don't run.",
+            "consequence": 2,
+            "enforced": false,
+            "ext": {
+              "categories": {
+                "category": "feature",
+                "group": "cancellation"
+              }
+            }
+          }
+        }
+      ],
+      "acceptedBy": [
+        {
+          "principal": "marshall",
+          "digest": "sha256:84b478a1061f1a59b290172b32a938ab023b2bb2cbbcb26717fa4b678985de8c"
+        }
+      ]
+    },
+    {
+      "type": "statement",
+      "id": "s2",
+      "by": "coder",
+      "about": "c1",
+      "stance": "proposes",
+      "proposal": {
+        "content": {
+          "text": "A pipeline's input is frozen before the first step runs, unless the caller opts out for performance.",
+          "consequence": 3,
+          "subjects": ["ts:@tsyche/membrane#Pipeline.run"]
+        },
+        "reason": "Freezing large inputs costs about 4 ms per call in the benchmark."
+      },
+      "at": "2026-11-20T09:15:00Z"
+    },
+    {
+      "type": "decision",
+      "id": "d2",
+      "at": "2026-11-21T15:30:00-05:00",
+      "answers": [
+        {
+          "statement": "s2",
+          "outcome": "declined",
+          "reason": "Immutability is the package's core guarantee; callers who need speed can pass a frozen object, which skips the copy."
+        }
+      ],
+      "acceptedBy": [
+        {
+          "principal": "marshall",
+          "digest": "sha256:3827edd5ab9f0fef0072836682816440faa62708b6ebf34c902b6598ef4cff47"
+        }
+      ]
+    },
+    {
+      "type": "statement",
+      "id": "s3",
+      "by": "coder",
+      "about": "c1",
+      "stance": "proposes",
+      "proposal": {
+        "content": {
+          "text": "Steps may mutate a pipeline's input when a flag is set.",
+          "consequence": 3,
+          "subjects": ["ts:@tsyche/membrane#Pipeline.run"]
+        },
+        "reason": "Freezing is slow for large inputs."
+      },
+      "at": "2026-11-27T11:40:00Z"
+    },
+    {
+      "type": "decision",
+      "id": "d3",
+      "at": "2026-11-28T14:05:00-05:00",
+      "answers": [
+        {
+          "statement": "s3",
+          "outcome": "declined",
+          "reason": "Same request as s2 with no new information.",
+          "duplicateOf": "d2"
+        }
+      ],
+      "acceptedBy": [
+        {
+          "principal": "marshall",
+          "digest": "sha256:695799a96a2cf68d713332ffce70b9629aef634e440b7dc681364f802ce16f84"
+        }
+      ]
+    },
+    {
+      "type": "statement",
+      "id": "s4",
+      "by": "marshall",
+      "about": "c3",
+      "stance": "notes",
+      "content": "Tracked as the cancellation epic.",
+      "via": "ci",
+      "origin": {
+        "source": "github-issues:tsyche/membrane",
+        "key": "12",
+        "digest": "sha256:5a4b3c2d1e0f9a8b7c6d5e4f3a2b1c0d5a4b3c2d1e0f9a8b7c6d5e4f3a2b1c0d"
+      },
+      "at": "2026-11-17T16:30:00Z"
+    },
+    {
+      "type": "decision",
+      "id": "d4",
+      "at": "2026-12-03T11:20:00-05:00",
+      "title": "Cancellation is delivered",
+      "settles": [
+        {
+          "claim": "c3",
+          "content": {
+            "text": "A pipeline can be cancelled with an AbortSignal; cancelled steps don't run.",
+            "consequence": 2,
+            "subjects": ["ts:@tsyche/membrane#Pipeline.run"],
+            "enforced": true,
+            "ext": {
+              "categories": {
+                "category": "feature",
+                "group": "cancellation"
+              }
+            }
+          },
+          "supersedes": "d1",
+          "because": "Built and tested in PR #50; the claim can now be required to hold."
+        }
+      ],
+      "acceptedBy": [
+        {
+          "principal": "marshall",
+          "digest": "sha256:7eafd47f041aef07b4f27c9008a64bbd664f70ce72d0bf2c88dbb81a28aeffa2"
+        }
+      ]
+    }
+  ]
+}

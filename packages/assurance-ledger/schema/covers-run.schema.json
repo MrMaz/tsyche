@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/MrMaz/tsyche/main/packages/assurance-ledger/schema/covers-run.schema.json",
+  "title": "Covers run",
+  "description": "What one test run (or the merge of its shards) gave as evidence: every case, the claim ids it covers and its outcome. Each case that covers an id is a check result: supports if it passed, opposes if it failed; a skipped case gives none.",
+  "type": "object",
+  "required": ["runId", "time", "cases"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "runId": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Identifies the run. Shards and projects of one run share it; files from different runs are never merged."
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the run ended (for a merge, the latest of its parts). Informational: nothing older than the run given counts."
+    },
+    "cases": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/case" }
+    }
+  },
+  "$defs": {
+    "case": {
+      "type": "object",
+      "required": ["file", "name", "covers", "outcome"],
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The test file, relative to the run's root, with / separators."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The case's full name (its suites and its own name)."
+        },
+        "project": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The runner's project the case ran in, if it names one."
+        },
+        "covers": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+            "not": { "const": "unknown" }
+          }
+        },
+        "outcome": { "enum": ["passed", "failed", "skipped"] }
+      }
+    }
+  }
+}

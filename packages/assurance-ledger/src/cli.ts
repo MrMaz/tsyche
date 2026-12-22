@@ -1,0 +1,1698 @@
+#!/usr/bin/env node
+import { execFileSync, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+import {
+  AuthoringError,
+  DuplicateFindingError,
+  PLACEHOLDER,
+  draftDecision,
+  draftFinding,
+  draftProposal,
+  placeholderPaths,
+  proposalContent,
+  recordFileName,
+  recordTime,
+} from './authoring';
+import { builtinModules } from './bindings';
+import { buildBrief } from './brief';
+import { changedPaths, locatorsForPaths } from './changed';
+import {
+  type CheckOptions,
+  checkLedger,
+  formFailures,
+  missingModules,
+} from './checker';
+import { type CoversRun, CoversRunError, loadCoversRuns } from './covers-run';
+import { decisionDigest, head } from './digest';
+import {
+  type EvidenceProfile,
+  checkEvidence,
+  profileProblems,
+  renderEvidence,
+} from './evidence';
+import { parseJsonDetailed } from './json';
+import {
+  type LoadedLedger,
+  LedgerLoadError,
+  RECORD_FILE,
+  loadLedger,
+  loadLedgerAtGitRev,
+  resolveGitRev,
+} from './loader';
+import {
+  type AssuranceModule,
+  ModuleRegistry,
+  requiredBindings,
+} from './modules';
+import { type LedgerView, readLedger } from './reader';
+import {
+  GroupByError,
+  buildReport,
+  groupFunction,
+  renderReportMarkdown,
+} from './report';
+import { validateBrief, validateCheckerResult, validateRecord } from './schema';
+import { validateEvidenceResult } from './schemas-extra';
+import type {
+  Brief,
+  CheckerResult,
+  DecisionRecord,
+  Failure,
+  Ledger,
+  LedgerRecord,
+} from './types';
+
+const USAGE = `assurance-ledger: Assurance Ledger Core v0.1 (draft) tools
+
+Usage:
+  assurance-ledger check [--ledger <dir|file>] [--base-rev <rev> | --target <branch>[,<branch>...] | --expected-head <head>]
+                         [--change-rev <rev>] [--outside <state>] [--config <file> | --no-config] [--json]
+  assurance-ledger brief (--locator <loc> ... | --changed [--base <rev>]) [--ledger <dir|file>]
+                         [--outside <state>] [--config <file> | --no-config]
+                         [--allow-missing-modules] [--json]
+  assurance-ledger head  [--ledger <dir|file>]
+  assurance-ledger evidence (--run <file> ... | --exec <command> ...) [--ledger <dir|file>]
+                         [--report <file> [--update] [--group-by <path|id:regex>]]
+                         [--profile <module> ...] [--config <file> | --no-config] [--json]
+  assurance-ledger report [--ledger <dir|file>] [--run <file> ...] [--outside <state>]
+                         [--group-by <path|id:regex>] [--format md|json] [--config <file> | --no-config]
+  assurance-ledger new decision --id <ID> --title <text> [--at <date-time>] [--settle <CLAIM>=<content.json>|proposal:<ID>]...
+                         [--withdraw <CLAIM>]... [--because <text>]
+                         [--answer <STATEMENT>=accepted[:<reason>]|declined[:<reason>]]... [--ledger <dir>]
+  assurance-ledger new proposal --id <ID> --by <principal> [--about <CLAIM>] --content <content.json>
+                         --reason <text> [--at <date-time>] [--ledger <dir>]
+  assurance-ledger new finding --id <ID> --by <principal> --stance notes|opposes [--about <CLAIM>]
+                         --content <text> [--fingerprint <fp>] [--at <date-time>] [--ledger <dir>]
+  assurance-ledger accept --draft <file> --principal <human id> [--ledger <dir>] [--config <file> | --no-config]
+  assurance-ledger append --draft <file> [--ledger <dir>] [--config <file> | --no-config]
+
+--ledger     a ledger directory (.assurance, or a directory containing one) or a
+             single-file ledger. Default: ./.assurance. new, accept and append need a directory.
+--config     config.json (data: { builtins?: boolean, evidence?: { resolveSubjects?: boolean } })
+             or an ES module exporting { modules?: [...], profiles?: [...], builtins?: boolean,
+             evidence?: {...} }. Default: config.json, else config.mjs, in the ledger directory
+             or next to a single-file ledger. A .mjs config is code from the repository: a
+             change under review can alter it; prefer config.json when it is enough.
+--no-config  don't load any config; a ledger that requires modules then fails with a
+             module failure. head and new use no config.
+--base-rev   check the change against the ledger at a git revision (wins over --target).
+--change-rev read the change's ledger from a git revision instead of the working tree
+             (only regular files count); the config still comes from the working tree.
+--expected-head  the base is the point in the ledger with this head (sha256:<64 hex>),
+             recorded outside the ledger; if no point has it, the check fails.
+--target     the base is the merge base of HEAD and the first of these branches that exists;
+             given more than once, the last one counts, so a command line can override a
+             script's.
+--outside    the outside state mirrors are read from: worktree, dir:<existing directory>
+             (relative to the current directory) or git:<revision> (recorded as git:<sha>).
+--run        a covers run file written by the vitest reporter; several are merged (one run id).
+--exec       a test command to run (through sh -c), with ASSURANCE_RUN_ID and
+             ASSURANCE_COVERS_FILE set for the covers reporter it registers; one per run part.
+             Every command must write its file. A failing command fails the check after
+             the evidence is reported.
+--report     the generated report (markdown) to check against the ledger and this run;
+             --update writes it instead (also after failing tests: it shows the failures).
+--profile    an ES module whose default export is an evidence profile or an array of them
+             (a named profiles or profile export works too); applied after the config's.
+--at         when the record was made, as an RFC 3339 date-time with an offset
+             (2026-11-28T14:05:00-05:00 or ...Z). Default: now, with the local offset.
+             accept keeps the draft's at: it is part of the digest the acceptance carries.
+--locator    brief: a locator to build the brief for; repeatable.
+--changed    brief: use the files changed in the working tree, and since --base <rev> if given.
+--allow-missing-modules  brief: build it although a required module isn't registered.
+--group-by   group the report's claims by a dot path into the claim's content, or id:<regex>.
+--format     report: md (default) or json.
+--json       check, brief, evidence: print the result as JSON.
+--by         the statement's author; must be on the roster.
+--about      the claim concerned; required with --stance opposes.
+--draft      accept, append: the draft file to add.
+--principal  accept: the human on the roster who accepts the decision.
+
+Drafts are written to <ledger dir>/drafts/, which the loader ignores. accept and append
+never edit existing records: they validate the draft, append it as the next numbered
+file in ledger/ and delete the draft.
+
+Exit codes: 0 pass, 1 the ledger or the evidence fails (check, evidence), has problems
+(brief, head, report), or a draft is refused (new, accept, append); 2 usage, load,
+configuration or internal error.`;
+
+/**
+ * Exit 2, with usage.
+ */
+class UsageError extends Error {}
+/**
+ * Exit 2, without usage: a load, configuration or internal error.
+ */
+class SetupError extends Error {}
+
+interface Args {
+  command: string;
+  flags: Map<string, string[]>;
+  bools: Set<string>;
+}
+
+const VALUE_FLAGS = new Set([
+  'ledger',
+  'base-rev',
+  'expected-head',
+  'outside',
+  'config',
+  'locator',
+  'base',
+  'run',
+  'profile',
+  'group-by',
+  'format',
+  'id',
+  'title',
+  'settle',
+  'withdraw',
+  'because',
+  'answer',
+  'by',
+  'about',
+  'content',
+  'reason',
+  'stance',
+  'fingerprint',
+  'draft',
+  'principal',
+  'at',
+  'target',
+  'exec',
+  'report',
+  'change-rev',
+]);
+const BOOL_FLAGS = new Set([
+  'json',
+  'help',
+  'no-config',
+  'allow-missing-modules',
+  'changed',
+  'update',
+]);
+const ALLOWED: Record<string, string[]> = {
+  check: [
+    'ledger',
+    'base-rev',
+    'target',
+    'expected-head',
+    'change-rev',
+    'outside',
+    'config',
+    'json',
+    'no-config',
+    'help',
+  ],
+  brief: [
+    'ledger',
+    'locator',
+    'changed',
+    'base',
+    'outside',
+    'config',
+    'json',
+    'no-config',
+    'allow-missing-modules',
+    'help',
+  ],
+  head: ['ledger', 'help'],
+  evidence: [
+    'ledger',
+    'run',
+    'exec',
+    'report',
+    'update',
+    'group-by',
+    'profile',
+    'config',
+    'no-config',
+    'json',
+    'help',
+  ],
+  report: [
+    'ledger',
+    'run',
+    'outside',
+    'group-by',
+    'format',
+    'config',
+    'no-config',
+    'help',
+  ],
+  'new decision': [
+    'ledger',
+    'id',
+    'at',
+    'title',
+    'settle',
+    'withdraw',
+    'because',
+    'answer',
+    'help',
+  ],
+  'new proposal': [
+    'ledger',
+    'id',
+    'at',
+    'by',
+    'about',
+    'content',
+    'reason',
+    'help',
+  ],
+  'new finding': [
+    'ledger',
+    'id',
+    'at',
+    'by',
+    'stance',
+    'about',
+    'content',
+    'fingerprint',
+    'help',
+  ],
+  accept: ['ledger', 'draft', 'principal', 'config', 'no-config', 'help'],
+  append: ['ledger', 'draft', 'config', 'no-config', 'help'],
+};
+const HEAD = /^sha256:[a-f0-9]{64}$/;
+
+/**
+ *
+ */
+function parseArgs(argv: string[]): Args {
+  let [command = 'help', ...rest] = argv;
+  if (command === 'new') {
+    const kind = rest[0];
+    if (kind === undefined || kind.startsWith('--'))
+      throw new UsageError(
+        'new needs what to draft: decision, proposal or finding',
+      );
+    command = `new ${kind}`;
+    rest = rest.slice(1);
+    if (!ALLOWED[command])
+      throw new UsageError(
+        `new ${kind}: can draft a decision, a proposal or a finding`,
+      );
+  }
+  const flags = new Map<string, string[]>();
+  const bools = new Set<string>();
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i];
+    if (!a.startsWith('--')) throw new UsageError(`unexpected argument ${a}`);
+    const eq = a.indexOf('=');
+    const name = eq > 0 ? a.slice(2, eq) : a.slice(2);
+    if (ALLOWED[command] && !ALLOWED[command].includes(name))
+      throw new UsageError(`unknown option --${name} for ${command}`);
+    if (BOOL_FLAGS.has(name)) {
+      bools.add(name);
+      continue;
+    }
+    if (!VALUE_FLAGS.has(name))
+      throw new UsageError(`unknown option --${name}`);
+    const value = eq > 0 ? a.slice(eq + 1) : rest[++i];
+    if (value === undefined) throw new UsageError(`--${name} needs a value`);
+    flags.set(name, [...(flags.get(name) ?? []), value]);
+  }
+  return { command, flags, bools };
+}
+
+const one = (args: Args, name: string) => {
+  const v = args.flags.get(name);
+  if (v && v.length > 1) throw new UsageError(`--${name} given more than once`);
+  return v?.[0];
+};
+
+interface Location {
+  /**
+   * The path given (or ./.assurance).
+   */
+  path: string;
+  /**
+   * The ledger directory, for a directory ledger.
+   */
+  dir?: string;
+  /**
+   * Where the repo's config lives: in the ledger directory, or next to a single-file ledger.
+   */
+  configPath: string;
+  /**
+   * The git top level containing the ledger, if any.
+   */
+  top?: string;
+}
+
+/**
+ *
+ */
+function gitTopLevel(from: string): string | undefined {
+  try {
+    return execFileSync('git', ['-C', from, 'rev-parse', '--show-toplevel'], {
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+      .toString('utf8')
+      .trim();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ *
+ */
+function ledgerLocation(args: Args): Location {
+  const given = one(args, 'ledger');
+  const path = resolve(given ?? '.assurance');
+  if (!existsSync(path))
+    throw new UsageError(
+      given
+        ? `ledger not found: ${path}`
+        : 'no --ledger given and ./.assurance does not exist',
+    );
+  if (!statSync(path).isDirectory()) {
+    return {
+      path,
+      configPath: configIn(dirname(path)),
+      top: gitTopLevel(dirname(path)),
+    };
+  }
+  const dir =
+    !existsSync(join(path, 'ledger.json')) &&
+    existsSync(join(path, '.assurance', 'ledger.json'))
+      ? join(path, '.assurance')
+      : path;
+  return { path, dir, configPath: configIn(dir), top: gitTopLevel(dir) };
+}
+
+/**
+ * The default config in a directory: config.json (data), else config.mjs (code). Both is a setup error.
+ */
+function configIn(dir: string): string {
+  const json = join(dir, 'config.json');
+  const mjs = join(dir, 'config.mjs');
+  if (existsSync(json) && existsSync(mjs))
+    throw new SetupError(
+      `${dir} has both config.json and config.mjs; keep one`,
+    );
+  return existsSync(json) ? json : mjs;
+}
+
+/**
+ * The repository-relative path of a file or directory inside `top`.
+ */
+function repoRelative(top: string, path: string): string | undefined {
+  const realTop = realpathSync(top);
+  const real = existsSync(path)
+    ? realpathSync(path)
+    : join(realpathSync(dirname(path)), path.slice(dirname(path).length + 1));
+  const rel = relative(realTop, real);
+  if (rel.startsWith('..') || resolve(realTop, rel) !== real) return undefined;
+  return rel.split(sep).join('/') || '.';
+}
+
+/**
+ *
+ */
+function requireRev(
+  top: string | undefined,
+  rev: string,
+  what: string,
+): string {
+  if (!top)
+    throw new UsageError(
+      `${what} needs the ledger to be inside a git repository`,
+    );
+  const sha = resolveGitRev(top, rev);
+  if (!sha)
+    throw new UsageError(
+      `${what}: git revision ${rev} does not resolve to a commit`,
+    );
+  return sha;
+}
+
+/**
+ * Validate --outside and turn it into the state that is recorded: dir:<absolute>, git:<sha>, or worktree.
+ */
+function resolveOutside(
+  value: string | undefined,
+  top: string | undefined,
+): string | undefined {
+  if (value === undefined) return undefined;
+  if (value === 'worktree') return value;
+  if (value.startsWith('dir:')) {
+    const dir = resolve(value.slice(4));
+    if (!value.slice(4) || !existsSync(dir) || !statSync(dir).isDirectory())
+      throw new UsageError(`--outside ${value}: not an existing directory`);
+    return `dir:${dir}`;
+  }
+  if (value.startsWith('git:'))
+    return `git:${requireRev(top, value.slice(4), `--outside ${value}`)}`;
+  throw new UsageError(
+    `--outside must be worktree, dir:<existing directory> or git:<revision>, not ${value}`,
+  );
+}
+
+/**
+ *
+ */
+function validateModules(list: unknown, from: string): AssuranceModule[] {
+  if (!Array.isArray(list))
+    throw new SetupError(`${from}: modules must be an array`);
+  list.forEach((m, i) => {
+    const where = `${from}: modules[${i}]`;
+    if (!m || typeof m !== 'object')
+      throw new SetupError(`${where} is not an object`);
+    const mod = m as Record<string, unknown>;
+    if (!['binding', 'proof-scheme', 'other'].includes(mod.kind as string))
+      throw new SetupError(
+        `${where}: kind must be binding, proof-scheme or other`,
+      );
+    if (typeof mod.id !== 'string' || !/^[a-z][a-z0-9-]*$/.test(mod.id))
+      throw new SetupError(`${where}: id must be a module id such as files`);
+    if (
+      typeof mod.version !== 'string' ||
+      !/^[0-9][A-Za-z0-9.+-]*$/.test(mod.version)
+    )
+      throw new SetupError(
+        `${where} (${mod.id}): version must be a version such as 0.1`,
+      );
+    if (mod.kind === 'binding') {
+      if (
+        !Array.isArray(mod.schemes) ||
+        !mod.schemes.every((s) => typeof s === 'string')
+      )
+        throw new SetupError(
+          `${where} (${mod.id}): a binding needs a schemes array of strings`,
+        );
+      if (typeof mod.matches !== 'function')
+        throw new SetupError(
+          `${where} (${mod.id}): a binding needs a matches function`,
+        );
+      if (mod.readMirror !== undefined && typeof mod.readMirror !== 'function')
+        throw new SetupError(
+          `${where} (${mod.id}): readMirror must be a function`,
+        );
+      if (mod.compare !== undefined && typeof mod.compare !== 'function')
+        throw new SetupError(
+          `${where} (${mod.id}): compare must be a function`,
+        );
+      if (
+        mod.locatorsForPath !== undefined &&
+        typeof mod.locatorsForPath !== 'function'
+      )
+        throw new SetupError(
+          `${where} (${mod.id}): locatorsForPath must be a function`,
+        );
+      if (mod.resolves !== undefined && typeof mod.resolves !== 'function')
+        throw new SetupError(
+          `${where} (${mod.id}): resolves must be a function`,
+        );
+    }
+    if (mod.kind === 'proof-scheme' && typeof mod.verify !== 'function')
+      throw new SetupError(
+        `${where} (${mod.id}): a proof scheme needs a verify function`,
+      );
+  });
+  return list as AssuranceModule[];
+}
+
+/**
+ * The config's evidence options.
+ */
+interface EvidenceConfig {
+  resolveSubjects?: boolean;
+}
+
+interface LoadedConfig {
+  registry: ModuleRegistry;
+  profiles: EvidenceProfile[];
+  evidence: EvidenceConfig;
+}
+
+/**
+ *
+ */
+function evidenceConfig(value: unknown, from: string): EvidenceConfig {
+  if (value === undefined) return {};
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    throw new SetupError(`${from}: evidence must be an object`);
+  const e = value as Record<string, unknown>;
+  for (const k of Object.keys(e))
+    if (k !== 'resolveSubjects')
+      throw new SetupError(
+        `${from}: evidence.${k} is not an option (resolveSubjects)`,
+      );
+  if (e.resolveSubjects !== undefined && typeof e.resolveSubjects !== 'boolean')
+    throw new SetupError(
+      `${from}: evidence.resolveSubjects must be true or false`,
+    );
+  return e.resolveSubjects !== undefined
+    ? { resolveSubjects: e.resolveSubjects }
+    : {};
+}
+
+/**
+ *
+ */
+async function importModule(path: string): Promise<Record<string, unknown>> {
+  try {
+    return (await import(pathToFileURL(path).href)) as Record<string, unknown>;
+  } catch (e) {
+    throw new SetupError(`${path}: cannot load: ${(e as Error).message}`);
+  }
+}
+
+/**
+ *
+ */
+function validProfiles(list: unknown, from: string): EvidenceProfile[] {
+  const problems = profileProblems(list, `${from}: profiles`);
+  if (problems.length) throw new SetupError(problems.join('; '));
+  return list as EvidenceProfile[];
+}
+
+/**
+ *
+ */
+async function loadConfig(args: Args, loc: Location): Promise<LoadedConfig> {
+  const given = one(args, 'config');
+  if (given && args.bools.has('no-config'))
+    throw new UsageError('give --config or --no-config, not both');
+  if (args.bools.has('no-config'))
+    return { registry: new ModuleRegistry(), profiles: [], evidence: {} };
+  const configPath = given ? resolve(given) : loc.configPath;
+  if (!existsSync(configPath)) {
+    if (given) throw new UsageError(`config not found: ${configPath}`);
+    return { registry: new ModuleRegistry(), profiles: [], evidence: {} };
+  }
+  const root = loc.top ?? process.cwd();
+  if (configPath.endsWith('.json')) {
+    // data only: never executed, so a change under review can't run code through it
+    const config = readJsonFile(configPath, 'config') as Record<
+      string,
+      unknown
+    > | null;
+    if (!config || typeof config !== 'object' || Array.isArray(config))
+      throw new SetupError(`${configPath}: must be a JSON object`);
+    for (const k of Object.keys(config)) {
+      if (k === 'modules' || k === 'profiles')
+        throw new SetupError(
+          `${configPath}: ${k} need code; use config.mjs for them`,
+        );
+      if (k !== 'builtins' && k !== 'evidence' && k !== '$comment')
+        throw new SetupError(
+          `${configPath}: ${k} is not a config option (builtins, evidence)`,
+        );
+    }
+    if (config.builtins !== undefined && typeof config.builtins !== 'boolean')
+      throw new SetupError(`${configPath}: builtins must be true or false`);
+    return {
+      registry: new ModuleRegistry(
+        config.builtins === true ? builtinModules({ root }) : [],
+      ),
+      profiles: [],
+      evidence: evidenceConfig(config.evidence, configPath),
+    };
+  }
+  const ns = await importModule(configPath);
+  const config = ((ns.default as Record<string, unknown> | undefined) ??
+    ns) as {
+    modules?: unknown;
+    builtins?: unknown;
+    profiles?: unknown;
+    evidence?: unknown;
+  };
+  if (config.builtins !== undefined && typeof config.builtins !== 'boolean')
+    throw new SetupError(`${configPath}: builtins must be true or false`);
+  const modules =
+    config.modules === undefined
+      ? []
+      : validateModules(config.modules, configPath);
+  const profiles =
+    config.profiles === undefined
+      ? []
+      : validProfiles(config.profiles, configPath);
+  return {
+    registry: new ModuleRegistry([
+      ...(config.builtins === true ? builtinModules({ root }) : []),
+      ...modules,
+    ]),
+    profiles,
+    evidence: evidenceConfig(config.evidence, configPath),
+  };
+}
+
+/**
+ *
+ */
+async function loadModules(args: Args, loc: Location): Promise<ModuleRegistry> {
+  return (await loadConfig(args, loc)).registry;
+}
+
+/**
+ * Profiles from --profile modules: a default export that is a profile or an array, or a profiles export.
+ */
+async function loadProfileFiles(paths: string[]): Promise<EvidenceProfile[]> {
+  const out: EvidenceProfile[] = [];
+  for (const given of paths) {
+    const path = resolve(given);
+    if (!existsSync(path)) throw new UsageError(`profile not found: ${path}`);
+    const ns = await importModule(path);
+    const value = ns.default ?? ns.profiles ?? ns.profile;
+    if (value === undefined)
+      throw new SetupError(
+        `${path}: exports no profile (export default a profile or an array of profiles)`,
+      );
+    out.push(...validProfiles(Array.isArray(value) ? value : [value], path));
+  }
+  return out;
+}
+
+/**
+ *
+ */
+function load(path: string): LoadedLedger {
+  try {
+    return loadLedger(path);
+  } catch (e) {
+    if (e instanceof LedgerLoadError)
+      throw new SetupError(`cannot load the ledger: ${e.message}`);
+    throw e;
+  }
+}
+
+/**
+ * The change's ledger read from a git revision instead of the working tree (--change-rev).
+ */
+function loadChange(loc: Location, sha: string, rev: string): LoadedLedger {
+  const rel = loc.top ? repoRelative(loc.top, loc.dir ?? loc.path) : undefined;
+  if (!loc.top || !rel)
+    throw new UsageError(
+      '--change-rev needs the ledger to be inside the git repository',
+    );
+  let loaded: LoadedLedger | null;
+  try {
+    loaded = loadLedgerAtGitRev(loc.top, sha, rel);
+  } catch (e) {
+    if (e instanceof LedgerLoadError)
+      throw new SetupError(`cannot load the change's ledger: ${e.message}`);
+    throw e;
+  }
+  if (!loaded)
+    throw new SetupError(
+      `--change-rev: ${rev} (${sha}) has no ledger at ${rel}`,
+    );
+  return loaded;
+}
+
+/**
+ * A warning when the repo's config differs between the base revision and the working tree.
+ */
+function configDrift(
+  loc: Location,
+  sha: string,
+  rev: string,
+): string | undefined {
+  if (!loc.top) return undefined;
+  const rel = repoRelative(loc.top, loc.configPath);
+  if (!rel) return undefined;
+  let before: Buffer | null = null;
+  try {
+    before = execFileSync('git', ['-C', loc.top, 'show', `${sha}:${rel}`], {
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+  } catch {
+    before = null;
+  }
+  const now = existsSync(loc.configPath) ? readFileSync(loc.configPath) : null;
+  const same =
+    before === null ? now === null : now !== null && before.equals(now);
+  const what = rel.endsWith('.json')
+    ? 'it decides'
+    : 'it is code from the repository and decides';
+  return same
+    ? undefined
+    : `${rel} differs between ${rev} (${sha.slice(0, 12)}) and the working tree; ${what} which modules check this change`;
+}
+
+/**
+ *
+ */
+function failureLine(f: Failure): string {
+  const what = f.module
+    ? `module ${f.module}`
+    : f.profile
+      ? `profile ${f.profile}`
+      : `invariant ${f.invariant}`;
+  return `${what}${f.record ? ` [${f.record}]` : ''}: ${f.reason}`;
+}
+
+/**
+ *
+ */
+function summarize(
+  result: CheckerResult,
+  ledger: Ledger,
+  changeCount: number,
+  notes: string[],
+): string {
+  const lines: string[] = [];
+  lines.push(
+    `${result.pass ? 'PASS' : 'FAIL'}  ${ledger.namespace}: ${ledger.records.length} records, ${changeCount} in the change`,
+  );
+  lines.push(`head      ${result.inputs.head}`);
+  if (result.inputs.baseHead) lines.push(`baseHead  ${result.inputs.baseHead}`);
+  if (result.inputs.expectedHead)
+    lines.push(`expected  ${result.inputs.expectedHead}`);
+  if (result.inputs.outsideState)
+    lines.push(`outside   ${result.inputs.outsideState}`);
+  for (const n of notes) lines.push(n);
+  const counts = new Map<string, number>();
+  for (const m of result.mirrors)
+    counts.set(m.status, (counts.get(m.status) ?? 0) + 1);
+  lines.push(
+    `mirrors   ${counts.size ? [...counts].map(([s, n]) => `${s} ${n}`).join(', ') : 'none'}`,
+  );
+  for (const m of result.mirrors)
+    if (m.status === 'drifted' || m.status === 'missing')
+      lines.push(`  ${m.status.padEnd(8)} ${m.claim}`);
+  for (const f of result.failures) lines.push(`  ${failureLine(f)}`);
+  return lines.join('\n');
+}
+
+/**
+ *
+ */
+function renderBrief(b: Brief): string {
+  const out: string[] = [
+    `Brief for ${b.locators.length ? b.locators.join(', ') : '(no locators)'}`,
+  ];
+  const proposal = (p?: {
+    content?: { text: string };
+    withdraw?: true;
+    reason: string;
+  }) =>
+    p
+      ? p.withdraw
+        ? `withdraw (${p.reason})`
+        : `"${p.content?.text}" (${p.reason})`
+      : '';
+  out.push(`\nClaims (${b.claims.length})`);
+  for (const c of b.claims) {
+    const first = c.ext?.assurance as
+      | { firstDecision?: string; firstDecisionAt?: string }
+      | undefined;
+    const firstNote = first?.firstDecision
+      ? `  first settled by ${first.firstDecision} ${first.firstDecisionAt ?? ''}`.trimEnd()
+      : '';
+    out.push(
+      `  ${c.claim}  [${c.decision} ${c.decisionAt}]${firstNote}${c.withdrawn ? '  WITHDRAWN' : ''}${c.mirror ? `  mirror: ${c.mirror}` : ''}`,
+    );
+    if (c.content) out.push(`    ${c.content.text}`);
+    for (const o of c.open ?? [])
+      out.push(
+        `    open ${o.stance} ${o.statement} by ${o.by} (${o.tier}) at ${o.at} ${proposal(o.proposal)}`,
+      );
+  }
+  out.push(`\nDeclined (${b.declined.length})`);
+  for (const d of b.declined)
+    out.push(
+      `  ${d.statement} by ${d.by} (${d.tier}) at ${d.at}, declined in ${d.decision} at ${d.decisionAt}: ${d.reason}\n    proposed ${proposal(d.proposal)}`,
+    );
+  if (b.open?.length) {
+    out.push(`\nOpen (${b.open.length})`);
+    for (const o of b.open)
+      out.push(
+        `  ${o.stance} ${o.statement} by ${o.by} (${o.tier}) at ${o.at}${o.about ? ` about ${o.about}` : ''} ${proposal(o.proposal)}`,
+      );
+  }
+  return out.join('\n');
+}
+
+/**
+ *
+ */
+function reportProblems(problems: Failure[]): void {
+  if (!problems.length) return;
+  process.stderr.write(
+    `the ledger has ${problems.length} problem${problems.length === 1 ? '' : 's'}:\n${problems.map((f) => `  ${failureLine(f)}`).join('\n')}\n`,
+  );
+}
+
+/**
+ * The base for --target: the merge base of HEAD and the first target branch that resolves.
+ */
+function targetBase(
+  top: string | undefined,
+  targets: string[],
+): { rev: string; sha: string } {
+  if (!top)
+    throw new UsageError(
+      '--target needs the ledger to be inside a git repository',
+    );
+  for (const target of targets) {
+    if (!resolveGitRev(top, target)) continue;
+    let sha: string;
+    try {
+      sha = execFileSync('git', ['-C', top, 'merge-base', 'HEAD', target], {
+        stdio: ['ignore', 'pipe', 'ignore'],
+      })
+        .toString('utf8')
+        .trim();
+    } catch {
+      throw new UsageError(`--target: HEAD and ${target} have no merge base`);
+    }
+    if (!sha)
+      throw new UsageError(`--target: HEAD and ${target} have no merge base`);
+    return { rev: `merge-base of HEAD and ${target}`, sha };
+  }
+  throw new UsageError(
+    `--target: none of ${targets.join(', ')} resolves to a commit; fetch it, or give --base-rev`,
+  );
+}
+
+/**
+ *
+ */
+async function check(args: Args): Promise<number> {
+  const json = args.bools.has('json');
+  const loc = ledgerLocation(args);
+  let baseRev = one(args, 'base-rev');
+  const expectedHead = one(args, 'expected-head');
+  // the last --target counts, so a command line can override a script's
+  const targetFlag = args.flags.get('target')?.at(-1);
+  const targets = targetFlag
+    ?.split(',')
+    .map((t) => t.trim())
+    .filter(Boolean);
+  if (targetFlag !== undefined && !targets?.length)
+    throw new UsageError('--target needs a branch name');
+  if (
+    (baseRev !== undefined || targets !== undefined) &&
+    expectedHead !== undefined
+  )
+    throw new UsageError(
+      'give --base-rev or --target, or --expected-head, not both',
+    );
+  if (expectedHead !== undefined && !HEAD.test(expectedHead))
+    throw new UsageError(
+      `--expected-head must be sha256: followed by 64 lowercase hex digits, not ${expectedHead}`,
+    );
+  const outside = resolveOutside(one(args, 'outside'), loc.top);
+  let baseSha =
+    baseRev !== undefined
+      ? requireRev(loc.top, baseRev, '--base-rev')
+      : undefined;
+  if (baseRev === undefined && targets !== undefined) {
+    const t = targetBase(loc.top, targets);
+    baseRev = t.rev;
+    baseSha = t.sha;
+  }
+  const changeRev = one(args, 'change-rev');
+  const changeSha =
+    changeRev !== undefined
+      ? requireRev(loc.top, changeRev, '--change-rev')
+      : undefined;
+  const registry = await loadModules(args, loc);
+  const loaded =
+    changeRev !== undefined && changeSha !== undefined
+      ? loadChange(loc, changeSha, changeRev)
+      : load(loc.path);
+
+  const notes: string[] = [];
+  if (changeRev !== undefined)
+    notes.push(`change    ${changeRev} (${changeSha})`);
+  const warnings: string[] = [];
+  const options: CheckOptions = { modules: registry, issues: loaded.issues };
+  if (expectedHead !== undefined) options.expectedHead = expectedHead;
+  if (outside !== undefined) options.outsideState = outside;
+  if (baseRev !== undefined && baseSha !== undefined && loc.top) {
+    const rel = repoRelative(loc.top, loc.dir ?? loc.path);
+    if (!rel)
+      throw new UsageError(
+        '--base-rev needs the ledger to be inside the git repository',
+      );
+    let base: LoadedLedger | null;
+    try {
+      base = loadLedgerAtGitRev(loc.top, baseSha, rel);
+    } catch (e) {
+      if (e instanceof LedgerLoadError)
+        throw new SetupError(`cannot load the base ledger: ${e.message}`);
+      throw e;
+    }
+    options.base = base ? base.ledger : [];
+    notes.push(
+      base
+        ? `base      ${baseRev} (${baseSha})`
+        : `base      no ledger at ${baseRev} (${baseSha}): ${loaded.ledger.records.length} records, none merged yet, so nothing protects them but review`,
+    );
+    // The base's own load problems (two files with one number after two merges,
+    // say) are warnings: failing on them would also fail the change that fixes
+    // them. The change's problems still fail, and its records are still compared.
+    for (const i of base?.issues ?? [])
+      warnings.push(`base: ${i.reason}${i.file ? ` (${i.file})` : ''}`);
+    const drift = configDrift(loc, baseSha, baseRev);
+    if (drift) warnings.push(drift);
+  }
+
+  const { result, change } = await checkLedger(loaded.ledger, options);
+  if (baseSha) result.inputs.baseRevision = `git:${baseSha}`;
+  // the decisions the change adds, for a reviewer (in ext: the result's own fields are the spec's)
+  const added = addedDecisions(change);
+  if (options.base !== undefined && added.length)
+    result.ext = {
+      ...result.ext,
+      assurance: { ...(result.ext?.assurance ?? {}), addedDecisions: added },
+    };
+  const valid = validateCheckerResult(result);
+  if (!valid.valid)
+    throw new SetupError(
+      `internal error: the checker result does not validate against $defs/checkerResult: ${valid.errors.join('; ')}`,
+    );
+  if (json) {
+    for (const w of warnings) process.stderr.write(`warning: ${w}\n`);
+    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  } else {
+    const addedLines =
+      options.base !== undefined
+        ? added.map(
+            (d) =>
+              `added     ${d.id}: ${d.title ?? '(no title)'} (accepted by ${d.acceptedBy.join(', ')})`,
+          )
+        : [];
+    process.stdout.write(
+      `${summarize(result, loaded.ledger, change.length, [...notes, ...addedLines, ...warnings.map((w) => `warning   ${w}`)])}\n`,
+    );
+  }
+  return result.pass ? 0 : 1;
+}
+
+/**
+ * The decisions among the records a change adds: id, title, and who accepted each.
+ */
+function addedDecisions(
+  change: readonly LedgerRecord[],
+): { id: string; title?: string; acceptedBy: string[] }[] {
+  return change
+    .filter((r): r is DecisionRecord => r.type === 'decision')
+    .map((d) => ({
+      id: d.id,
+      ...(d.title !== undefined ? { title: d.title } : {}),
+      acceptedBy: (d.acceptedBy ?? []).map((a) => a.principal),
+    }));
+}
+
+/**
+ *
+ */
+async function brief(args: Args): Promise<number> {
+  const given = args.flags.get('locator') ?? [];
+  const changed = args.bools.has('changed');
+  const base = one(args, 'base');
+  if (base !== undefined && !changed)
+    throw new UsageError('--base goes with --changed');
+  if (!given.length && !changed)
+    throw new UsageError('brief needs at least one --locator, or --changed');
+  const loc = ledgerLocation(args);
+  const outside = resolveOutside(one(args, 'outside'), loc.top);
+  let paths: string[] = [];
+  if (changed) {
+    if (!loc.top)
+      throw new UsageError(
+        '--changed needs the ledger to be inside a git repository',
+      );
+    const baseSha =
+      base !== undefined ? requireRev(loc.top, base, '--base') : undefined;
+    try {
+      paths = changedPaths(loc.top, baseSha);
+    } catch (e) {
+      throw new SetupError(`--changed: ${(e as Error).message}`);
+    }
+  }
+  const registry = await loadModules(args, loc);
+  const loaded = load(loc.path);
+  const problems = formFailures(loaded.ledger, loaded.issues);
+  reportProblems(problems);
+  const view = await readLedger(loaded.ledger, { modules: registry });
+  const missing = missingModules(view, registry);
+  if (missing.length) {
+    if (!args.bools.has('allow-missing-modules')) {
+      throw new SetupError(
+        `the ledger requires modules that are not registered: ${missing.join(', ')}. Add them to the config, or pass --allow-missing-modules (statements are then read as unattributed unless a proof verifies)`,
+      );
+    }
+    process.stderr.write(
+      `warning: building the brief without required modules ${missing.join(', ')}; locators match only when equal for their schemes, and statements are read as unattributed unless a proof verifies\n`,
+    );
+  }
+  let locators = [...given];
+  if (changed) {
+    const bindings = requiredBindings(view.modules, registry);
+    const mapped = locatorsForPaths(bindings, paths);
+    locators = [...new Set([...given, ...mapped])];
+    const note = !paths.length
+      ? 'no changed files'
+      : `${paths.length} changed file${paths.length === 1 ? '' : 's'} mapped to ${mapped.length} locator${mapped.length === 1 ? '' : 's'}`;
+    process.stderr.write(
+      `${note}${paths.length && !bindings.some((b) => typeof b.locatorsForPath === 'function') ? '; no required binding maps paths to locators (locatorsForPath)' : ''}\n`,
+    );
+  }
+  const b = await buildBrief(view, locators, {
+    modules: registry,
+    ...(outside !== undefined ? { outsideState: outside } : {}),
+  });
+  const valid = validateBrief(b);
+  if (!valid.valid)
+    throw new SetupError(
+      `internal error: the brief does not validate against $defs/brief: ${valid.errors.join('; ')}`,
+    );
+  process.stdout.write(
+    `${args.bools.has('json') ? JSON.stringify(b, null, 2) : renderBrief(b)}\n`,
+  );
+  return problems.length ? 1 : 0;
+}
+
+/**
+ *
+ */
+function headCommand(args: Args): number {
+  const loaded = load(ledgerLocation(args).path);
+  const problems = formFailures(loaded.ledger, loaded.issues);
+  if (problems.length) {
+    reportProblems(problems);
+    return 1;
+  }
+  process.stdout.write(`${head(loaded.ledger)}\n`);
+  return 0;
+}
+
+/**
+ * Exit 1: the request was understood, but the ledger's content makes the tool refuse it.
+ */
+class RefusedError extends Error {}
+
+/**
+ * Ledger problems that don't stop a read-only command: form (load, I-JSON) and reading (schema, invariants).
+ */
+function ledgerProblems(loaded: LoadedLedger, view: LedgerView): Failure[] {
+  return [
+    ...formFailures(loaded.ledger, loaded.issues, { schema: false }),
+    ...view.failures,
+  ];
+}
+
+/**
+ *
+ */
+function readRuns(paths: string[]): CoversRun {
+  try {
+    return loadCoversRuns(paths.map((p) => resolve(p)));
+  } catch (e) {
+    if (e instanceof CoversRunError)
+      throw new SetupError(`cannot read the run: ${e.message}`);
+    throw e;
+  }
+}
+
+/**
+ * Run each --exec command through `sh -c` (the commands are the repository's
+ * own, from its scripts), with ASSURANCE_RUN_ID and ASSURANCE_COVERS_FILE set
+ * for the covers reporter. Their output goes to stderr, so --json stays clean.
+ * Returns the run files written and whether every command passed.
+ */
+function execRuns(commands: string[]): { files: string[]; passed: boolean } {
+  const dir = mkdtempSync(join(tmpdir(), 'assurance-run-'));
+  const runId = randomUUID();
+  const files: string[] = [];
+  let passed = true;
+  commands.forEach((command, i) => {
+    const file = join(dir, `part-${i + 1}.json`);
+    process.stderr.write(`evidence: running ${command}\n`);
+    const r = spawnSync('sh', ['-c', command], {
+      stdio: ['ignore', 2, 2],
+      env: {
+        ...process.env,
+        ASSURANCE_RUN_ID: runId,
+        ASSURANCE_COVERS_FILE: file,
+      },
+    });
+    if (r.error) throw new SetupError(`--exec ${command}: ${r.error.message}`);
+    if (r.status !== 0) {
+      passed = false;
+      process.stderr.write(
+        `evidence: ${command} exited ${r.status ?? r.signal}\n`,
+      );
+    }
+    if (!existsSync(file)) {
+      throw new SetupError(
+        `--exec ${command} wrote no covers run to ${file}: does the command register @tsyche/assurance-ledger/vitest-reporter? Or do the reporter's options set outputFile, which overrides ASSURANCE_COVERS_FILE?`,
+      );
+    }
+    files.push(file);
+  });
+  return { files, passed };
+}
+
+/**
+ *
+ */
+async function evidenceCommand(args: Args): Promise<number> {
+  const runs = args.flags.get('run') ?? [];
+  const commands = args.flags.get('exec') ?? [];
+  if (!runs.length && !commands.length)
+    throw new UsageError('evidence needs at least one --run or --exec');
+  if (runs.length && commands.length)
+    throw new UsageError('give --run files or --exec commands, not both');
+  const reportPath = one(args, 'report');
+  const update = args.bools.has('update');
+  const groupBy = one(args, 'group-by');
+  if ((update || groupBy !== undefined) && reportPath === undefined)
+    throw new UsageError('--update and --group-by go with --report');
+  try {
+    groupFunction(groupBy);
+  } catch (e) {
+    if (e instanceof GroupByError) throw new UsageError(e.message);
+    throw e;
+  }
+  const loc = ledgerLocation(args);
+  const config = await loadConfig(args, loc);
+  const profiles = [
+    ...config.profiles,
+    ...(await loadProfileFiles(args.flags.get('profile') ?? [])),
+  ];
+  const dup = profileProblems(profiles, 'profiles');
+  if (dup.length) throw new SetupError(dup.join('; '));
+  const executed = commands.length ? execRuns(commands) : undefined;
+  const run = readRuns(executed ? executed.files : runs);
+  const loaded = load(loc.path);
+  const view = await readLedger(loaded.ledger, { modules: config.registry });
+  const problems = ledgerProblems(loaded, view);
+  reportProblems(problems);
+  const result = await checkEvidence(view, run, {
+    profiles,
+    modules: config.registry,
+    ...(config.evidence.resolveSubjects !== undefined
+      ? { resolveSubjects: config.evidence.resolveSubjects }
+      : {}),
+  });
+  const valid = validateEvidenceResult(result);
+  if (!valid.valid)
+    throw new SetupError(
+      `internal error: the evidence result does not validate against its schema: ${valid.errors.join('; ')}`,
+    );
+  process.stdout.write(
+    `${args.bools.has('json') ? JSON.stringify(result, null, 2) : renderEvidence(result, loaded.ledger.namespace)}\n`,
+  );
+
+  let reportOk = true;
+  if (reportPath !== undefined) {
+    const file = resolve(reportPath);
+    const report = await buildReport(view, {
+      modules: config.registry,
+      run,
+      ...(groupBy ? { groupBy } : {}),
+    });
+    const text = renderReportMarkdown(report, { run: true });
+    // line endings don't count, on either side: a Windows checkout may hold the
+    // report with CRLF, and a claim's text may carry CRLF into the rendered report
+    const lf = (s: string) => s.replace(/\r\n/g, '\n');
+    const current = existsSync(file)
+      ? lf(readFileSync(file, 'utf8'))
+      : undefined;
+    const same = current === lf(text);
+    if (update) {
+      if (!same) writeFileSync(file, text);
+      process.stderr.write(
+        `evidence: ${same ? 'report unchanged' : 'wrote'} ${relative(process.cwd(), file) || file}${executed && !executed.passed ? ' (it shows the failing covers)' : ''}\n`,
+      );
+    } else if (!same) {
+      reportOk = false;
+      process.stderr.write(
+        `evidence: ${relative(process.cwd(), file) || file} is ${current === undefined ? 'missing' : 'out of date'}; run again with --update and review the diff\n`,
+      );
+    }
+  }
+  if (executed && !executed.passed)
+    process.stderr.write('evidence: a test command failed\n');
+  return result.pass &&
+    !problems.length &&
+    reportOk &&
+    (executed?.passed ?? true)
+    ? 0
+    : 1;
+}
+
+/**
+ *
+ */
+async function reportCommand(args: Args): Promise<number> {
+  const format = one(args, 'format') ?? 'md';
+  if (format !== 'md' && format !== 'json')
+    throw new UsageError(`--format must be md or json, not ${format}`);
+  const groupBy = one(args, 'group-by');
+  try {
+    groupFunction(groupBy);
+  } catch (e) {
+    if (e instanceof GroupByError) throw new UsageError(e.message);
+    throw e;
+  }
+  const loc = ledgerLocation(args);
+  const outside = resolveOutside(one(args, 'outside'), loc.top);
+  const runs = args.flags.get('run') ?? [];
+  const run = runs.length ? readRuns(runs) : undefined;
+  const config = await loadConfig(args, loc);
+  const registry = config.registry;
+  const loaded = load(loc.path);
+  const view = await readLedger(loaded.ledger, { modules: registry });
+  const problems = ledgerProblems(loaded, view);
+  reportProblems(problems);
+  const report = await buildReport(view, {
+    modules: registry,
+    ...(run ? { run } : {}),
+    ...(groupBy ? { groupBy } : {}),
+    ...(outside !== undefined ? { outsideState: outside } : {}),
+  });
+  process.stdout.write(
+    format === 'json'
+      ? `${JSON.stringify(report, null, 2)}\n`
+      : renderReportMarkdown(report, { run: !!run }),
+  );
+  return problems.length ? 1 : 0;
+}
+
+/**
+ * The ledger directory, for commands that write drafts or records.
+ */
+function ledgerDir(args: Args): { loc: Location; dir: string } {
+  const loc = ledgerLocation(args);
+  if (!loc.dir)
+    throw new UsageError(
+      'this command needs a ledger directory, not a single-file ledger',
+    );
+  return { loc, dir: loc.dir };
+}
+
+const required = (args: Args, name: string): string => {
+  const v = one(args, name);
+  if (v === undefined || v === '')
+    throw new UsageError(`--${name} is required`);
+  return v;
+};
+
+/**
+ *
+ */
+function readJsonFile(path: string, what: string): unknown {
+  const file = resolve(path);
+  if (!existsSync(file))
+    throw new UsageError(`${what}: file not found: ${file}`);
+  let parsed;
+  try {
+    parsed = parseJsonDetailed(readFileSync(file, 'utf8'));
+  } catch (e) {
+    throw new SetupError(`${what}: ${file}: ${(e as Error).message}`);
+  }
+  if (parsed.issues.length)
+    throw new SetupError(
+      `${what}: ${file}: not I-JSON: ${parsed.issues.map((i) => `${i.pointer || '/'} ${i.reason}`).join('; ')}`,
+    );
+  return parsed.value;
+}
+
+/**
+ *
+ */
+async function draftsView(
+  dir: string,
+): Promise<{ view: LedgerView; loaded: LoadedLedger }> {
+  const loaded = load(dir);
+  return { loaded, view: await readLedger(loaded.ledger) };
+}
+
+/**
+ *
+ */
+function readDrafts(dir: string): unknown[] {
+  const drafts = join(dir, 'drafts');
+  if (!existsSync(drafts)) return [];
+  const out: unknown[] = [];
+  for (const name of readdirSync(drafts).sort()) {
+    if (!name.endsWith('.json')) continue;
+    try {
+      out.push(JSON.parse(readFileSync(join(drafts, name), 'utf8')));
+    } catch {
+      // an unreadable draft can't be a duplicate
+    }
+  }
+  return out;
+}
+
+/**
+ *
+ */
+function writeDraft(dir: string, record: { id: string }): number {
+  const drafts = join(dir, 'drafts');
+  const file = join(drafts, `${record.id}.alr.json`);
+  if (existsSync(file))
+    throw new RefusedError(
+      `a draft already exists: ${file}; edit it, or delete it first`,
+    );
+  mkdirSync(drafts, { recursive: true });
+  writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`, { flag: 'wx' });
+  const shown = relative(process.cwd(), file) || file;
+  const todo = placeholderPaths(record);
+  process.stdout.write(`wrote ${shown}\n`);
+  if (todo.length)
+    process.stdout.write(
+      `edit ${todo.join(', ')} (marked ${PLACEHOLDER}) before accepting it\n`,
+    );
+  return 0;
+}
+
+/**
+ *
+ */
+function authoring<T>(fn: () => T): T {
+  try {
+    return fn();
+  } catch (e) {
+    if (e instanceof AuthoringError) throw new RefusedError(e.message);
+    throw e;
+  }
+}
+
+/**
+ * `--at`, checked, or now with the local offset. A malformed one is a usage error.
+ */
+function draftTime(args: Args): string {
+  const given = one(args, 'at');
+  try {
+    return recordTime(given);
+  } catch (e) {
+    if (e instanceof AuthoringError) throw new UsageError(`--at: ${e.message}`);
+    throw e;
+  }
+}
+
+/**
+ *
+ */
+async function newDecision(args: Args): Promise<number> {
+  const { dir } = ledgerDir(args);
+  const id = required(args, 'id');
+  const title = required(args, 'title');
+  const { view } = await draftsView(dir);
+  const settle = (args.flags.get('settle') ?? []).map((v) => {
+    const eq = v.indexOf('=');
+    if (eq <= 0 || eq === v.length - 1)
+      throw new UsageError(
+        `--settle takes <CLAIM>=<content.json> or <CLAIM>=proposal:<ID>, not ${v}`,
+      );
+    const claim = v.slice(0, eq);
+    const source = v.slice(eq + 1);
+    const content = source.startsWith('proposal:')
+      ? authoring(() => proposalContent(view, source.slice('proposal:'.length)))
+      : readJsonFile(source, `--settle ${claim}`);
+    return { claim, content };
+  });
+  const answers = (args.flags.get('answer') ?? []).map((v) => {
+    const m = /^([^=]+)=(accepted|declined)(?::([\s\S]*))?$/.exec(v);
+    if (!m)
+      throw new UsageError(
+        `--answer takes <STATEMENT>=accepted[:<reason>] or <STATEMENT>=declined[:<reason>], not ${v}`,
+      );
+    return {
+      statement: m[1],
+      outcome: m[2] as 'accepted' | 'declined',
+      ...(m[3] ? { reason: m[3] } : {}),
+    };
+  });
+  const because = one(args, 'because');
+  const at = draftTime(args);
+  const draft = authoring(() =>
+    draftDecision(view, {
+      id,
+      at,
+      title,
+      settle,
+      withdraw: args.flags.get('withdraw') ?? [],
+      answers,
+      ...(because !== undefined ? { because } : {}),
+    }),
+  );
+  return writeDraft(dir, draft);
+}
+
+/**
+ *
+ */
+async function newProposal(args: Args): Promise<number> {
+  const { dir } = ledgerDir(args);
+  const id = required(args, 'id');
+  const by = required(args, 'by');
+  const reason = required(args, 'reason');
+  const content = readJsonFile(required(args, 'content'), '--content');
+  const about = one(args, 'about');
+  const at = draftTime(args);
+  const { view } = await draftsView(dir);
+  return writeDraft(
+    dir,
+    authoring(() =>
+      draftProposal(view, {
+        id,
+        at,
+        by,
+        content,
+        reason,
+        ...(about !== undefined ? { about } : {}),
+      }),
+    ),
+  );
+}
+
+/**
+ *
+ */
+async function newFinding(args: Args): Promise<number> {
+  const { dir } = ledgerDir(args);
+  const id = required(args, 'id');
+  const by = required(args, 'by');
+  const stance = required(args, 'stance');
+  if (stance !== 'notes' && stance !== 'opposes')
+    throw new UsageError(`--stance must be notes or opposes, not ${stance}`);
+  const content = required(args, 'content');
+  const about = one(args, 'about');
+  const fingerprint = one(args, 'fingerprint');
+  const at = draftTime(args);
+  const { view } = await draftsView(dir);
+  let record;
+  try {
+    record = draftFinding(
+      view,
+      {
+        id,
+        at,
+        by,
+        stance,
+        content,
+        ...(about !== undefined ? { about } : {}),
+        ...(fingerprint !== undefined ? { fingerprint } : {}),
+      },
+      readDrafts(dir),
+    );
+  } catch (e) {
+    if (e instanceof DuplicateFindingError) {
+      process.stdout.write(`${e.existing}\n`);
+      throw new RefusedError(`${e.message}; not drafting a duplicate`);
+    }
+    if (e instanceof AuthoringError) throw new RefusedError(e.message);
+    throw e;
+  }
+  return writeDraft(dir, record);
+}
+
+/**
+ *
+ */
+function refuseWith(what: string, failures: Failure[]): never {
+  throw new RefusedError(
+    `${what}:\n${failures.map((f) => `  ${failureLine(f)}`).join('\n')}`,
+  );
+}
+
+/**
+ * accept (a decision, adding the acceptance) or append (a statement): validate, append as the next file, delete the draft.
+ */
+async function commitDraft(
+  args: Args,
+  mode: 'accept' | 'append',
+): Promise<number> {
+  const draftPath = resolve(required(args, 'draft'));
+  const principal = mode === 'accept' ? required(args, 'principal') : undefined;
+  const { loc, dir } = ledgerDir(args);
+  if (!existsSync(draftPath))
+    throw new UsageError(`draft not found: ${draftPath}`);
+  const registry = await loadModules(args, loc);
+  const loaded = load(loc.path);
+
+  const before = await checkLedger(loaded.ledger, {
+    modules: registry,
+    issues: loaded.issues,
+  });
+  if (!before.result.pass)
+    refuseWith(
+      'the ledger already fails its check; fix it before adding to it',
+      before.result.failures,
+    );
+
+  let parsed;
+  try {
+    parsed = parseJsonDetailed(readFileSync(draftPath, 'utf8'));
+  } catch (e) {
+    throw new RefusedError(`${draftPath}: ${(e as Error).message}`);
+  }
+  if (parsed.issues.length)
+    throw new RefusedError(
+      `${draftPath}: not I-JSON: ${parsed.issues.map((i) => `${i.pointer || '/'} ${i.reason}`).join('; ')}`,
+    );
+  const draft = parsed.value as Record<string, unknown> | null;
+  if (!draft || typeof draft !== 'object' || Array.isArray(draft))
+    throw new RefusedError(`${draftPath}: not a record`);
+  if (mode === 'accept' && draft.type !== 'decision')
+    throw new RefusedError(
+      `${draftPath} is not a decision; append statements with assurance-ledger append`,
+    );
+  if (mode === 'append' && draft.type !== 'statement')
+    throw new RefusedError(
+      `${draftPath} is not a statement; decisions are added with assurance-ledger accept`,
+    );
+  const todo = placeholderPaths(draft);
+  if (todo.length)
+    throw new RefusedError(
+      `${draftPath} still has placeholders (${PLACEHOLDER}) at ${todo.join(', ')}; write them first`,
+    );
+
+  let record: LedgerRecord;
+  if (mode === 'accept') {
+    if ('acceptedBy' in draft)
+      throw new RefusedError(
+        `${draftPath} already has acceptedBy; a draft is accepted only by this command`,
+      );
+    const digest = decisionDigest(draft);
+    record = {
+      ...(draft as unknown as DecisionRecord),
+      acceptedBy: [{ principal: principal as string, digest }],
+    };
+  } else {
+    record = draft as unknown as LedgerRecord;
+  }
+  const schema = validateRecord(record);
+  if (!schema.valid)
+    throw new RefusedError(
+      `${draftPath} does not validate against the schema: ${schema.errors.slice(0, 8).join('; ')}`,
+    );
+  const after = await checkLedger(
+    { ...loaded.ledger, records: [...loaded.ledger.records, record] },
+    { base: loaded.ledger, modules: registry, issues: loaded.issues },
+  );
+  if (!after.result.pass)
+    refuseWith(
+      `${basename(draftPath)} would make the ledger fail its check`,
+      after.result.failures,
+    );
+
+  const ledgerFolder = join(dir, 'ledger');
+  const names = existsSync(ledgerFolder)
+    ? readdirSync(ledgerFolder).filter((n) => RECORD_FILE.test(n))
+    : [];
+  const name = recordFileName(
+    names,
+    record as unknown as Parameters<typeof recordFileName>[1],
+  );
+  mkdirSync(ledgerFolder, { recursive: true });
+  writeFileSync(
+    join(ledgerFolder, name),
+    `${JSON.stringify(record, null, 2)}\n`,
+    { flag: 'wx' },
+  );
+  unlinkSync(draftPath);
+  const shown = relative(process.cwd(), join(ledgerFolder, name)) || name;
+  if (mode === 'accept') {
+    process.stdout.write(
+      `accepted ${record.id} by ${principal}: appended ${shown}, removed the draft\n`,
+    );
+    process.stdout.write(
+      `note: this acceptance is attribution, not proof: it records that ${principal} accepted digest ${(record as DecisionRecord).acceptedBy[0].digest}. Review of the pull request that adds this file is the guarantee.\n`,
+    );
+  } else {
+    process.stdout.write(
+      `appended ${record.id}: ${shown}, removed the draft\n`,
+    );
+    process.stdout.write(
+      "note: the statement's author is attribution, not proof. Review of the pull request that adds this file is the guarantee.\n",
+    );
+  }
+  return 0;
+}
+
+/**
+ *
+ */
+async function main(argv: string[]): Promise<number> {
+  const args = parseArgs(argv);
+  if (
+    args.command === 'help' ||
+    args.command === '--help' ||
+    args.bools.has('help')
+  ) {
+    process.stdout.write(`${USAGE}\n`);
+    return 0;
+  }
+  if (args.command === 'check') return check(args);
+  if (args.command === 'brief') return brief(args);
+  if (args.command === 'head') return headCommand(args);
+  if (args.command === 'evidence') return evidenceCommand(args);
+  if (args.command === 'report') return reportCommand(args);
+  if (args.command === 'new decision') return newDecision(args);
+  if (args.command === 'new proposal') return newProposal(args);
+  if (args.command === 'new finding') return newFinding(args);
+  if (args.command === 'accept') return commitDraft(args, 'accept');
+  if (args.command === 'append') return commitDraft(args, 'append');
+  throw new UsageError(`unknown command ${args.command}`);
+}
+
+main(process.argv.slice(2)).then(
+  (code) => {
+    process.exitCode = code;
+  },
+  (e: unknown) => {
+    if (e instanceof UsageError)
+      process.stderr.write(`error: ${e.message}\n\n${USAGE}\n`);
+    else if (e instanceof SetupError)
+      process.stderr.write(`error: ${e.message}\n`);
+    else if (e instanceof RefusedError) {
+      process.stderr.write(`refused: ${e.message}\n`);
+      process.exitCode = 1;
+      return;
+    } else
+      process.stderr.write(
+        `internal error: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}\n`,
+      );
+    process.exitCode = 2;
+  },
+);

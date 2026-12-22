@@ -1,0 +1,118 @@
+{
+  "name": "@tsyche/assurance-ledger",
+  "version": "0.1.0-alpha.1",
+  "description": "Checker, brief builder, head computation, mirror reporting, test covers and evidence checking, reports and record drafting for the Assurance Ledger Core v0.1 (draft).",
+  "license": "BSD-3-Clause",
+  "author": "Marshall Sorenson",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MrMaz/tsyche.git",
+    "directory": "packages/assurance-ledger"
+  },
+  "keywords": [
+    "assurance-ledger",
+    "decisions",
+    "adr",
+    "checker",
+    "ai-agents"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "main": "dist/index.js",
+  "module": "dist/index.mjs",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.mts",
+        "default": "./dist/index.mjs"
+      },
+      "require": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    },
+    "./covers": {
+      "import": {
+        "types": "./dist/covers.d.mts",
+        "default": "./dist/covers.mjs"
+      },
+      "require": {
+        "types": "./dist/covers.d.ts",
+        "default": "./dist/covers.js"
+      }
+    },
+    "./evidence": {
+      "import": {
+        "types": "./dist/evidence.d.mts",
+        "default": "./dist/evidence.mjs"
+      },
+      "require": {
+        "types": "./dist/evidence.d.ts",
+        "default": "./dist/evidence.js"
+      }
+    },
+    "./vitest-reporter": {
+      "import": {
+        "types": "./dist/vitest-reporter.d.mts",
+        "default": "./dist/vitest-reporter.mjs"
+      },
+      "require": {
+        "types": "./dist/vitest-reporter.d.ts",
+        "default": "./dist/vitest-reporter.js"
+      }
+    },
+    "./schema/assurance-ledger.schema.json": "./schema/assurance-ledger.schema.json",
+    "./schema/covers-run.schema.json": "./schema/covers-run.schema.json",
+    "./schema/evidence-result.schema.json": "./schema/evidence-result.schema.json",
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "assurance-ledger": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "schema"
+  ],
+  "sideEffects": false,
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit",
+    "test": "jest",
+    "test:cov": "jest --coverage",
+    "lint": "eslint src/ && tsc --noEmit",
+    "lint:fix": "eslint --fix src/",
+    "format": "prettier --check src/",
+    "format:fix": "prettier --write src/",
+    "clean": "rm -rf dist coverage",
+    "prepublishOnly": "pnpm run clean && pnpm run build && pnpm run typecheck && pnpm run test"
+  },
+  "peerDependencies": {
+    "typescript": ">=5.0",
+    "vitest": ">=3.2"
+  },
+  "peerDependenciesMeta": {
+    "typescript": {
+      "optional": true
+    },
+    "vitest": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/jest": "^29.5.14",
+    "@types/node": "^20.17.0",
+    "ajv": "^8.17.1",
+    "ajv-formats": "^3.0.1",
+    "canonicalize": "^2.1.0",
+    "jest": "^29.7.0",
+    "ts-jest": "^29.4.0",
+    "tsup": "^8.5.0",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.7"
+  }
+}

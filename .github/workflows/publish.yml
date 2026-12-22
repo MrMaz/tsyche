@@ -19,9 +19,9 @@ jobs:
 
       # npm Trusted Publishing (OIDC) needs npm CLI >= 11.5.1 and Node
       # >= 22.14.0 — no NPM_TOKEN secret required. Configure this repo +
-      # workflow as a trusted publisher for @tsyche/membrane on npmjs.com
+      # workflow as a trusted publisher for each package on npmjs.com
       # (package Settings > Trusted Publishers) before this workflow can
-      # publish; the id-token: write permission above is what it uses.
+      # publish it; the id-token: write permission above is what it uses.
       - uses: actions/setup-node@v6
         with:
           node-version: 22
@@ -36,8 +36,27 @@ jobs:
 
       - run: pnpm check
 
+      # Publishes each public package whose version isn't on npm yet, so one
+      # tag push publishes whatever changed and skips the rest. npm 11 refuses
+      # a prerelease without a dist-tag: 1.2.0-alpha.3 goes out as "alpha",
+      # anything else as "latest".
       # pnpm publish rewrites workspace:/catalog: specifiers before packing.
       # --no-git-checks: a tag checkout is a detached HEAD, not main.
-      - name: Publish @tsyche/membrane
-        working-directory: packages/membrane
-        run: pnpm publish --provenance --access public --no-git-checks
+      - name: Publish new package versions
+        run: |
+          for dir in packages/*/; do
+            [ -f "$dir/package.json" ] || continue
+            if [ "$(node -p "require('./$dir/package.json').private === true")" = true ]; then continue; fi
+            name=$(node -p "require('./$dir/package.json').name")
+            version=$(node -p "require('./$dir/package.json').version")
+            if [ -n "$(npm view "$name@$version" version 2>/dev/null)" ]; then
+              echo "$name@$version is already published"
+              continue
+            fi
+            case "$version" in
+              *-*) pre=${version#*-}; tag=${pre%%.*} ;;
+              *) tag=latest ;;
+            esac
+            echo "publishing $name@$version as $tag"
+            (cd "$dir" && pnpm publish --provenance --access public --no-git-checks --tag "$tag")
+          done

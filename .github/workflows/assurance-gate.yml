@@ -1,0 +1,207 @@
+name: assurance-gate
+
+# The Assurance Ledger gate, as a reusable workflow (@tsyche/assurance-ledger).
+# Call it, pinned by commit SHA, from two of a repository's workflows, one per
+# job's events (the package README, "CI gate"):
+#
+#   # required check `ledger-gate / gate`
+#   on:
+#     pull_request_target: { branches: [main] }
+#     push: { branches: [main] }
+#     merge_group:
+#   permissions:
+#     contents: read
+#   jobs:
+#     ledger-gate:
+#       uses: MrMaz/tsyche/.github/workflows/assurance-gate.yml@<commit sha>
+#       with:
+#         package-manager: pnpm
+#
+#   # required check `ledger-self / self`
+#   on:
+#     pull_request: { branches: [main] }
+#   permissions:
+#     contents: read
+#   jobs:
+#     ledger-self:
+#       uses: MrMaz/tsyche/.github/workflows/assurance-gate.yml@<commit sha>
+#       with:
+#         package-manager: pnpm
+#         evidence-command: pnpm assurance:evidence
+#
+# (Both use the default ledger-dir, .assurance.) Each caller skips the other
+# job. GitHub counts a skipped job as a passed check, so one caller on all four
+# events would report each check name twice on a pull request, once skipped.
+#
+# Require branches to be up to date before merging (or use a merge queue). The
+# gate compares the change with the base branch's tip: a branch behind it fails
+# (the base records it lacks are reported as missing), and two branches that each
+# add the next record would both pass and then collide once merged. With a merge queue, require only
+# `ledger-gate / gate`: self doesn't run on merge_group (not yet tried).
+#
+# The gate stops accidental history rewrites and drift; it is not a security
+# boundary. Review of the pull request is the guarantee.
+#
+# gate (pull_request_target, push, merge_group): the history gate. It runs ONLY
+#   code from the base: the checker installed from the base's lockfile and the
+#   base's config. It fetches the change's commit and reads its ledger
+#   (ledger.json and ledger/) from git as data (`check --change-rev`, regular
+#   files only), and checks it against the base's: a record already on the base
+#   edited, removed or reordered, or anything inserted before one, fails.
+#   Nothing from the change is checked out or executed, which is what makes
+#   pull_request_target safe here, with contents: read only. When the base has no
+#   ledger yet (the change that adds it), the gate passes with a notice: only
+#   review protects that first change. When neither has one, it fails: the
+#   ledger-dir input is probably wrong.
+# self (pull_request): the change's own checks, with its own code: the
+#   checker against the merge base with the target branch, then the
+#   repository's evidence command (its tests and its report). It runs the
+#   change's code, so the change can alter it: a convenience, not a protection.
+#
+# Every value from the event reaches a shell only through env:, never inline.
+
+on:
+  workflow_call:
+    inputs:
+      ledger-dir:
+        description: The ledger directory, relative to the repository root (it holds ledger.json; a single-file ledger is not supported here). The gate fails if neither the base nor the change has one there.
+        type: string
+        default: .assurance
+      package-manager:
+        description: npm or pnpm; installs from the lockfile with it. For pnpm, the repository's package.json needs a packageManager field. Either way @tsyche/assurance-ledger must be a dependency of the repository root.
+        type: string
+        default: npm
+      node-version:
+        description: The Node.js version to run the checker with.
+        type: string
+        default: 22.x
+      evidence-command:
+        description: The repository's evidence command for the self job (for example `pnpm assurance:evidence`). Empty skips it.
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve the base and the change
+        id: refs
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.event.after }}
+          MG_BASE: ${{ github.event.merge_group.base_sha }}
+          MG_HEAD: ${{ github.event.merge_group.head_sha }}
+        run: |
+          case "$EVENT" in
+            pull_request_target) base="$PR_BASE"; change="$PR_HEAD" ;;
+            push) base="$PUSH_BEFORE"; change="$PUSH_AFTER" ;;
+            merge_group) base="$MG_BASE"; change="$MG_HEAD" ;;
+            *) echo "::error::unexpected event $EVENT"; exit 1 ;;
+          esac
+          if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ]; then
+            echo "::error::no base commit for this $EVENT; the gate refuses to run without one"
+            exit 1
+          fi
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "change=$change" >> "$GITHUB_OUTPUT"
+
+      # The checkout keeps its read-only token so the change's commit can be
+      # fetched (private repositories too). Only the base's code runs here.
+      - name: Check out the base only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.refs.outputs.base }}
+          fetch-depth: 1
+
+      - name: Fetch the change's commit (data only, never checked out)
+        env:
+          CHANGE: ${{ steps.refs.outputs.change }}
+        run: git fetch --no-tags --depth=1 origin "$CHANGE"
+
+      - name: Does the base have a ledger?
+        id: has-ledger
+        env:
+          CHANGE: ${{ steps.refs.outputs.change }}
+          LEDGER_DIR: ${{ inputs.ledger-dir }}
+        run: |
+          if [ -f "$LEDGER_DIR/ledger.json" ]; then echo "present=true" >> "$GITHUB_OUTPUT"
+          elif git cat-file -e "$CHANGE:$LEDGER_DIR/ledger.json" 2>/dev/null; then
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::The base has no ledger at $LEDGER_DIR yet: this change adds it, and only review protects it."
+          else
+            echo "::error::Neither the base nor the change has a ledger at $LEDGER_DIR (no $LEDGER_DIR/ledger.json). Check the ledger-dir input."
+            exit 1
+          fi
+
+      - name: Install pnpm
+        if: steps.has-ledger.outputs.present == 'true' && inputs.package-manager == 'pnpm'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - name: Use Node.js
+        if: steps.has-ledger.outputs.present == 'true'
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: ${{ inputs.node-version }}
+      - name: Install the base's dependencies (no scripts)
+        if: steps.has-ledger.outputs.present == 'true'
+        env:
+          PM: ${{ inputs.package-manager }}
+        run: |
+          case "$PM" in
+            pnpm) pnpm install --frozen-lockfile --ignore-scripts ;;
+            npm) npm ci --ignore-scripts ;;
+            *) echo "::error::package-manager must be npm or pnpm, not $PM"; exit 1 ;;
+          esac
+          if [ ! -x node_modules/.bin/assurance-ledger ]; then
+            echo "::error::the base has a ledger but doesn't install @tsyche/assurance-ledger; the gate can't run"
+            exit 1
+          fi
+
+      - name: Check the change's ledger against the base's (the base's checker and config)
+        if: steps.has-ledger.outputs.present == 'true'
+        env:
+          BASE: ${{ steps.refs.outputs.base }}
+          CHANGE: ${{ steps.refs.outputs.change }}
+          LEDGER_DIR: ${{ inputs.ledger-dir }}
+        run: node_modules/.bin/assurance-ledger check --ledger "$LEDGER_DIR" --base-rev "$BASE" --change-rev "$CHANGE"
+
+  self:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install pnpm
+        if: inputs.package-manager == 'pnpm'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - name: Use Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: ${{ inputs.node-version }}
+      - name: Install
+        env:
+          PM: ${{ inputs.package-manager }}
+        run: |
+          case "$PM" in
+            pnpm) pnpm install --frozen-lockfile ;;
+            npm) npm ci ;;
+            *) echo "::error::package-manager must be npm or pnpm, not $PM"; exit 1 ;;
+          esac
+      - name: Check the ledger against the merge base with the target branch
+        env:
+          LEDGER_DIR: ${{ inputs.ledger-dir }}
+          TARGET: origin/${{ github.base_ref }}
+        run: node_modules/.bin/assurance-ledger check --ledger "$LEDGER_DIR" --target "$TARGET"
+      - name: Evidence
+        if: inputs.evidence-command != ''
+        env:
+          EVIDENCE: ${{ inputs.evidence-command }}
+        run: sh -c "$EVIDENCE"
