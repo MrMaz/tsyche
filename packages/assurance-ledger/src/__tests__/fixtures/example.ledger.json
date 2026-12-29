@@ -1,5 +1,5 @@
 {
-  "$comment": "Example ledger. Decision digests are real (SHA-256 over JCS; exact for this data). No proof scheme is required, so acceptances are attribution. The coder agent's statements have no approval, so their tier is autonomous; marshall's is human. s4 is imported, so its `at` is when the issue was opened, earlier than the records before it; position, not `at`, is the order. Head of the empty ledger: sha256:e8c5d321075fbf3fed59d34641c282f602427d95dab0e65e2c22da7984fa5f21; head after d4: sha256:954d08ef47eea3fdd556104cacac4be88e3b568ef1447acdcfec31f7c811ebce.",
+  "$comment": "Example ledger. Decision digests are real (SHA-256 over JCS; exact for this data). No proof scheme is required, so acceptances are attribution. The coder agent's statements have no approval, so their tier is autonomous; marshall's is human. s4 is imported, so its `at` is when the issue was opened, earlier than the records before it; position, not `at`, is the order. Head of the empty ledger: sha256:e8c5d321075fbf3fed59d34641c282f602427d95dab0e65e2c22da7984fa5f21; head after d4: sha256:190ac0962d1ea38ec6ceccde4ecdbbc9242c3d250fa41316da66de0ea473bdd1.",
   "$schema": "./assurance-ledger.schema.json",
   "assuranceLedger": "0.1",
   "namespace": "membrane",
@@ -22,7 +22,7 @@
             },
             {
               "id": "ci",
-              "kind": "service",
+              "kind": "process",
               "identity": {
                 "scheme": "oidc",
                 "value": "repo:tsyche/membrane:ref:refs/heads/main"
@@ -87,7 +87,7 @@
       "acceptedBy": [
         {
           "principal": "marshall",
-          "digest": "sha256:84b478a1061f1a59b290172b32a938ab023b2bb2cbbcb26717fa4b678985de8c"
+          "digest": "sha256:d63ff414e18cdb0dd1bf1debdae8ef0fe7cd09324aaddc2aada470d15baa347c"
         }
       ]
     },

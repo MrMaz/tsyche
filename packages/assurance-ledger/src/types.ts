@@ -18,7 +18,7 @@ export type Digest = string;
  */
 export type Head = string;
 
-export type PrincipalKind = 'human' | 'agent' | 'service';
+export type PrincipalKind = 'human' | 'agent' | 'process';
 
 export interface Identity {
   scheme: string;
@@ -46,7 +46,10 @@ export type Ext = Record<string, Record<string, unknown>>;
  */
 export interface ClaimContent {
   text: string;
-  source?: Locator;
+  /**
+   * Where a copy of the text is kept outside the ledger.
+   */
+  mirror?: Locator;
   consequence: 1 | 2 | 3 | 4;
   subjects?: Locator[];
   enforced?: boolean;
@@ -131,7 +134,6 @@ export interface StatementRecord {
   content?: string;
   proposal?: Proposal;
   examined?: Examined[];
-  until?: string;
   origin?: Origin;
   replaces?: string;
   /**
@@ -225,7 +227,7 @@ export interface BriefItem {
   decisionAt: string;
   content?: ClaimContent;
   withdrawn?: true;
-  mirror?: MirrorStatus;
+  mirrorStatus?: MirrorStatus;
   open?: OpenItem[];
   ext?: Ext;
 }

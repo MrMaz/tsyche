@@ -640,7 +640,7 @@ process.exit(Number(code || 0));
         'P-1',
         'P-2',
       ]);
-      expect(report.claims[4].mirror).toBeUndefined();
+      expect(report.claims[4].mirrorStatus).toBeUndefined();
 
       mkdirSync(at('outside', 'doc'), { recursive: true });
       writeFileSync(at('outside', 'doc', 'C-5'), 'Five is mirrored.\n');
@@ -662,7 +662,7 @@ export default { modules: [{ ...b, readMirror: (l, state) => readFileSync(join(s
         `dir:${at('outside')}`,
       ]);
       expect(m.code).toBe(0);
-      expect(m.out).toContain('- source: `src:doc/C-5` · mirror: matches');
+      expect(m.out).toContain('- mirror: `src:doc/C-5` · status: matches');
     });
 
     it('exits 2 for a bad format or group path', () => {
@@ -753,7 +753,7 @@ describe('CLI: drafting, accepting and appending', () => {
     ]);
     expect(n.code).toBe(0);
     expect(n.out).toMatch(
-      /wrote .*drafts\/d3\.alr\.json\nedit \/settles\/0\/because \(marked TODO\(assurance-ledger\)\) before accepting it/,
+      /wrote .*drafts\/d3\.alr\.json\nedit \/settles\/0\/because \(marked TODO\(assurance-ledger\)\) before adding it/,
     );
     const draftPath = join(drafts(), 'd3.alr.json');
     const draft = JSON.parse(readFileSync(draftPath, 'utf8'));

@@ -31,3 +31,21 @@ export function errorMessage(caught: unknown): string {
     return 'a value with no text form was thrown';
   }
 }
+
+/**
+ * Characters that can hide or disguise text: controls, line separators, and
+ * invisible formatting such as direction overrides. The two joiners some
+ * scripts and emoji need are allowed.
+ */
+const UNPRINTABLE = /[\p{Cc}\p{Zl}\p{Zp}]|(?![\u200c\u200d])\p{Cf}/gu;
+
+/**
+ * Text that is safe to print on one line: each unprintable character is replaced, by default with its code.
+ */
+export function printable(
+  text: string,
+  replace: (c: string) => string = (c) =>
+    `\\u{${(c.codePointAt(0) ?? 0).toString(16)}}`,
+): string {
+  return text.replace(UNPRINTABLE, replace);
+}

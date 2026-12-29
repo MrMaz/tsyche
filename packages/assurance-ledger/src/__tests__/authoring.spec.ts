@@ -614,7 +614,7 @@ describe('sponsorStatement', () => {
   it('refuses a sponsor who is not a human on the roster', async () => {
     const v = await view();
     expect(() => sponsorStatement(v, proposal('bot'), 'ci')).toThrow(
-      /ci is a service, not a human/,
+      /ci is a process, not a human/,
     );
     expect(() => sponsorStatement(v, proposal('bot'), 'carol')).toThrow(
       /carol is not on the roster/,

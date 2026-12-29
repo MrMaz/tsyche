@@ -97,6 +97,7 @@ export {
   builtinModules,
   filesBinding,
   tsBinding,
+  okfBinding,
   normalizeText,
   type FilesBindingOptions,
   type TsBindingOptions,
@@ -139,3 +140,15 @@ export {
 } from './authoring';
 export { changedPaths, locatorsForPaths } from './changed';
 export type { CoversRun, CoversCase, CaseRef, CaseOutcome } from './covers-run';
+export * from './formats';
+export {
+  draftImport,
+  importStates,
+  similarSource,
+  type ImportDraft,
+  type ImportDraftInput,
+  type ImportProvenance,
+  type ImportState,
+  type ImportStatus,
+} from './importing';
+export { EXPORT_MANIFEST, readTree, writeExport } from './format-files';

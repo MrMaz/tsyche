@@ -92,8 +92,8 @@ export async function buildBrief(
       item.ext = {
         assurance: { firstDecision: first, firstDecisionAt: decisionAt(first) },
       };
-    if (!c.withdrawn && c.content?.source)
-      item.mirror = await mirrorStatus(
+    if (!c.withdrawn && c.content?.mirror)
+      item.mirrorStatus = await mirrorStatus(
         view,
         registry,
         c.content,
