@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-alpha.4
 
 - **Breaking: renamed fields.** The old names are not read. A ledger that uses none of
   them needs no change. One that does can't be renamed in place, since that changes its
