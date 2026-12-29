@@ -5,6 +5,7 @@ import {
   normalizeCoversRun,
 } from './covers-run';
 import { head } from './digest';
+import { errorMessage, isObject } from './guards';
 import {
   type AssuranceModule,
   type ModuleRegistry,
@@ -15,6 +16,7 @@ import {
   toRegistry,
 } from './modules';
 import { type LedgerView, isOpen } from './reader';
+import { validateEvidenceResult } from './schemas-extra';
 import type { ClaimContent, Ext } from './types';
 
 /**
@@ -343,7 +345,7 @@ export async function checkEvidence(
         profileErrors.push(
           profileFinding(p, {
             subject: s.id,
-            reason: `requiresCover threw: ${(e as Error)?.message ?? String(e)}`,
+            reason: `requiresCover threw: ${errorMessage(e)}`,
           }),
         );
       }
@@ -386,10 +388,11 @@ export async function checkEvidence(
     }
   }
 
-  for (const id of [...casesById.keys()].sort()) {
+  for (const [id, cases] of [...casesById].sort(([a], [b]) =>
+    a < b ? -1 : a > b ? 1 : 0,
+  )) {
     const reason = resolutions.get(id)?.invalid;
     if (!reason) continue;
-    const cases = casesById.get(id) as CoversCase[];
     findings.push({
       kind: 'invalid-cover',
       subject: id,
@@ -426,11 +429,18 @@ export async function checkEvidence(
   const extra: EvidenceFinding[] = [];
   for (const p of profiles) {
     if (!p.check) continue;
-    const snapshot: EvidenceResult = JSON.parse(
-      JSON.stringify({ ...result, pass: result.findings.length === 0 }),
-    );
     try {
-      const out = await p.check(view, normalized, snapshot);
+      // a copy with nothing shared, so a profile that edits it changes nothing else
+      const snapshot = validateEvidenceResult(
+        JSON.parse(
+          JSON.stringify({ ...result, pass: result.findings.length === 0 }),
+        ),
+      );
+      if (!snapshot.valid)
+        throw new Error(
+          `the result so far is not valid: ${snapshot.errors.join('; ')}`,
+        );
+      const out = await p.check(view, normalized, snapshot.value);
       if (!Array.isArray(out))
         throw new Error('check must return an array of findings');
       for (const f of out) {
@@ -441,7 +451,7 @@ export async function checkEvidence(
     } catch (e) {
       extra.push(
         profileFinding(p, {
-          reason: `check threw: ${(e as Error)?.message ?? String(e)}`,
+          reason: `check threw: ${errorMessage(e)}`,
         }),
       );
     }
@@ -484,7 +494,7 @@ async function unresolvedSubjects(
       } catch (e) {
         r = {
           status: 'not-checked',
-          reason: `resolves threw: ${(e as Error)?.message ?? String(e)}`,
+          reason: `resolves threw: ${errorMessage(e)}`,
         };
       }
       if (r.status === 'unresolved')
@@ -510,8 +520,7 @@ function duplicateFingerprints(view: LedgerView): EvidenceFinding[] {
     const r = s.record;
     if ((r.stance !== 'notes' && r.stance !== 'opposes') || !isOpen(s))
       continue;
-    const fp = (r.ext?.assurance as Record<string, unknown> | undefined)
-      ?.fingerprint;
+    const fp = r.ext?.assurance?.fingerprint;
     if (typeof fp !== 'string' || !fp) continue;
     const earlier = first.get(fp);
     if (earlier === undefined) first.set(fp, s.id);
@@ -540,9 +549,9 @@ function sanitize(f: ProfileFinding): ProfileFinding {
       out.subject = f.subject;
     else reason = `${String(f.subject)}: ${reason}`;
   }
-  const c = f.case as Partial<CaseRef> | undefined;
+  const c: unknown = f.case; // a profile is code from the repository: its shape isn't certain
   if (c !== undefined) {
-    if (c && nonEmpty(c.file) && nonEmpty(c.name))
+    if (isObject(c) && nonEmpty(c.file) && nonEmpty(c.name))
       out.case = {
         file: c.file,
         name: c.name,
@@ -568,11 +577,11 @@ export function profileProblems(list: unknown, from = 'profiles'): string[] {
   const seen = new Set<string>();
   list.forEach((p, i) => {
     const where = `${from}[${i}]`;
-    if (!p || typeof p !== 'object') {
+    if (!isObject(p)) {
       problems.push(`${where} is not an object`);
       return;
     }
-    const prof = p as Record<string, unknown>;
+    const prof = p;
     if (typeof prof.id !== 'string' || !PROFILE_ID.test(prof.id))
       problems.push(`${where}: id must be a name such as my-project`);
     else if (seen.has(prof.id))
@@ -594,6 +603,13 @@ export function profileProblems(list: unknown, from = 'profiles'): string[] {
       );
   });
   return problems;
+}
+
+/**
+ * Whether a list is one of valid profiles: {@link profileProblems} finds nothing wrong with it.
+ */
+export function isProfileList(list: unknown): list is EvidenceProfile[] {
+  return profileProblems(list).length === 0;
 }
 
 /**

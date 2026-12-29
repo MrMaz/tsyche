@@ -154,6 +154,18 @@ export interface Ledger {
   records: LedgerRecord[];
 }
 
+/**
+ * A ledger as loaded, before anything has checked it: its files may hold any
+ * JSON at all. Reading or checking it says which records are valid.
+ */
+export interface UncheckedLedger {
+  $schema?: unknown;
+  $comment?: unknown;
+  assuranceLedger?: unknown;
+  namespace?: unknown;
+  records: readonly unknown[];
+}
+
 export type Tier = 'human' | 'assisted' | 'autonomous' | 'unattributed';
 
 export type MirrorStatus = 'matches' | 'drifted' | 'missing' | 'not-checked';

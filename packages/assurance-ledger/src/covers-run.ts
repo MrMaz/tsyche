@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 
+import { errorMessage } from './guards';
 import { parseJsonDetailed } from './json';
 import { validateCoversRun } from './schemas-extra';
 
@@ -71,7 +72,7 @@ export function readCoversRun(value: unknown): {
   const v = validateCoversRun(value);
   if (!v.valid)
     return { errors: v.errors.map((e) => `not a covers run: ${e}`) };
-  return { run: value as CoversRun, errors: [] };
+  return { run: v.value, errors: [] };
 }
 
 /**
@@ -82,13 +83,13 @@ export function loadCoversRun(path: string): CoversRun {
   try {
     text = readFileSync(path, 'utf8');
   } catch (e) {
-    throw new CoversRunError(`${path}: cannot read: ${(e as Error).message}`);
+    throw new CoversRunError(`${path}: cannot read: ${errorMessage(e)}`);
   }
   let parsed;
   try {
     parsed = parseJsonDetailed(text);
   } catch (e) {
-    throw new CoversRunError(`${path}: ${(e as Error).message}`);
+    throw new CoversRunError(`${path}: ${errorMessage(e)}`);
   }
   if (parsed.issues.length)
     throw new CoversRunError(

@@ -1,4 +1,5 @@
 import { changeDigest, digest, heads } from './digest';
+import { idOf, isObject } from './guards';
 import { ijsonIssuesOf } from './json';
 import { mirrors } from './mirrors';
 import {
@@ -13,8 +14,7 @@ import type {
   CheckerResult,
   Failure,
   Head,
-  Ledger,
-  LedgerRecord,
+  UncheckedLedger,
 } from './types';
 
 /**
@@ -40,10 +40,8 @@ export interface LoadIssue {
  * The base: a whole ledger, or its records (namespace and version then taken from the current ledger).
  */
 export type BaseInput =
-  | LedgerRecord[]
-  | (Partial<Pick<Ledger, 'assuranceLedger' | 'namespace'>> & {
-      records: LedgerRecord[];
-    });
+  | readonly unknown[]
+  | Pick<UncheckedLedger, 'assuranceLedger' | 'namespace' | 'records'>;
 
 export interface CheckOptions {
   /**
@@ -75,9 +73,9 @@ export interface CheckOutcome {
    */
   view: LedgerView;
   /**
-   * The records the change adds.
+   * The records the change adds, valid or not.
    */
-  change: LedgerRecord[];
+  change: unknown[];
 }
 
 const NAME = /^[a-z][a-z0-9-]*$/;
@@ -88,7 +86,7 @@ const REF = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
  * checker result (validating against `$defs/checkerResult`) and the view.
  */
 export async function checkLedger(
-  ledger: Ledger,
+  ledger: UncheckedLedger,
   options: CheckOptions = {},
 ): Promise<CheckOutcome> {
   const registry = toRegistry(options.modules);
@@ -102,11 +100,11 @@ export async function checkLedger(
 
   // the ledger itself, loader problems and I-JSON (the reader validates records against the schema)
   failures.push(...formFailures(ledger, options.issues, { schema: false }));
-  const given: LedgerRecord[] = Array.isArray(ledger.records)
+  const given: readonly unknown[] = Array.isArray(ledger.records)
     ? ledger.records
     : [];
   // digest what is left: a non-finite number has no JSON form, so it is read as null
-  const records = given.map(toJsonValue) as LedgerRecord[];
+  const records = given.map(toJsonValue);
   const current = {
     assuranceLedger: String(ledger.assuranceLedger),
     namespace: String(ledger.namespace),
@@ -131,15 +129,14 @@ export async function checkLedger(
       isNew = (i) => i >= k;
     }
   } else if (options.base !== undefined) {
-    const base = Array.isArray(options.base)
-      ? { records: options.base }
-      : options.base;
+    const { base } = options;
+    const given = 'records' in base ? base : { records: base };
     const baseLedger = {
-      assuranceLedger: base.assuranceLedger ?? current.assuranceLedger,
-      namespace: base.namespace ?? current.namespace,
-      records: (Array.isArray(base.records) ? base.records : []).map(
+      assuranceLedger: String(given.assuranceLedger ?? current.assuranceLedger),
+      namespace: String(given.namespace ?? current.namespace),
+      records: (Array.isArray(given.records) ? given.records : []).map(
         toJsonValue,
-      ) as LedgerRecord[],
+      ),
     };
     const baseHeads = heads(baseLedger);
     inputs.baseHead = baseHeads[baseHeads.length - 1];
@@ -205,14 +202,14 @@ export function missingModules(
  * What `brief` and `head` report before they use a ledger.
  */
 export function formFailures(
-  ledger: Ledger,
+  ledger: UncheckedLedger,
   issues: LoadIssue[] = [],
   options: { schema?: boolean } = {},
 ): Failure[] {
   const out: Failure[] = [];
-  const fail = (reason: string, record?: unknown) =>
+  const fail = (reason: string, record?: string) =>
     out.push(
-      typeof record === 'string' && REF.test(record)
+      record !== undefined && REF.test(record)
         ? { invariant: 1, reason, record }
         : { invariant: 1, reason },
     );
@@ -231,11 +228,11 @@ export function formFailures(
         : '';
     fail(`${issue.reason}${where}`, issue.record);
   }
-  const records: unknown[] = Array.isArray(ledger.records)
+  const records: readonly unknown[] = Array.isArray(ledger.records)
     ? ledger.records
     : [];
   records.forEach((r, i) => {
-    const id = (r as { id?: unknown } | null)?.id;
+    const id = idOf(r);
     for (const issue of ijsonIssuesOf(r))
       fail(`record ${i} is not I-JSON: ${issue.pointer} ${issue.reason}`, id);
     if (options.schema !== false) {
@@ -254,7 +251,7 @@ export function formFailures(
  * Check a ledger (core §6) and return only the checker result.
  */
 export async function check(
-  ledger: Ledger,
+  ledger: UncheckedLedger,
   options: CheckOptions = {},
 ): Promise<CheckerResult> {
   return (await checkLedger(ledger, options)).result;
@@ -266,8 +263,8 @@ export async function check(
  * records the change adds.
  */
 function compareBase(
-  base: LedgerRecord[],
-  records: LedgerRecord[],
+  base: readonly unknown[],
+  records: readonly unknown[],
   fail: (inv: 1, reason: string, record?: string) => void,
 ): (index: number) => boolean {
   const currentDigests = records.map((r) => digest(r));
@@ -288,17 +285,15 @@ function compareBase(
       found.push(at);
       return;
     }
-    const sameId = records.findIndex(
-      (c) => c && (c as { id?: unknown }).id === r?.id,
-    );
-    if (sameId >= 0) fail(1, `base record ${i} (${r.id}) was altered`, r.id);
+    const id = idOf(r);
+    const what = `base record ${i}${id !== undefined ? ` (${id})` : ''}`;
+    if (id !== undefined && records.some((c) => idOf(c) === id))
+      fail(1, `${what} was altered`, id);
+    else if (id === undefined && i < records.length)
+      fail(1, `${what} was altered or removed`); // it has no id to look for
     else if (i >= records.length)
-      fail(
-        1,
-        `base record ${i} (${r.id}) is missing; the ledger was truncated`,
-        r.id,
-      );
-    else fail(1, `base record ${i} (${r.id}) is missing`, r.id);
+      fail(1, `${what} is missing; the ledger was truncated`, id);
+    else fail(1, `${what} is missing`, id);
   });
   const inOrder =
     found.every((at, k) => at === k) && found.length === base.length;
@@ -320,9 +315,9 @@ function compareBase(
 function toJsonValue(value: unknown): unknown {
   if (typeof value === 'number') return Number.isFinite(value) ? value : null;
   if (Array.isArray(value)) return value.map(toJsonValue);
-  if (value && typeof value === 'object') {
+  if (isObject(value)) {
     const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    for (const [k, v] of Object.entries(value)) {
       if (v === undefined || typeof v === 'function' || typeof v === 'symbol')
         continue;
       Object.defineProperty(out, k, {

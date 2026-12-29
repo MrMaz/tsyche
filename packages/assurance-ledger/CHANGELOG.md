@@ -10,7 +10,18 @@
   `check`.
 - **`reject`.** Declines one or more open proposals with a single accepted decision, with
   no draft to write.
-- **API.** `sponsorStatement` and `draftRejection`.
+- **Breaking: loaded ledgers are typed as unchecked.** `loadLedger` and its variants
+  return an `UncheckedLedger`, whose records are `unknown` until something validates
+  them. `LedgerView.records` and `CheckOutcome.change` are `unknown[]` too. The functions
+  that read a ledger accept either type.
+- **Fix.** `check` reports a malformed record, such as `null` or a decision whose
+  `acceptedBy` isn't an array, as an invariant 1 failure. Before, it could crash.
+- A ledger whose namespace or version isn't a string, which already fails, is read with
+  them as text throughout, so the heads reported for it may differ.
+- **Fix.** A config whose default export isn't an object is refused (exit 2), not ignored,
+  and anything a config throws is reported readably.
+- **API.** `sponsorStatement` and `draftRejection`. A valid `SchemaResult` carries the
+  validated value, typed.
 - **Docs.** Drafts are working files outside the ledger; commit them, so changes to them
   are reviewed.
 

@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, statSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 
+import { isObject } from '../guards';
 import type { BindingModule } from '../modules';
 
 export interface FilesBindingOptions {
@@ -76,9 +77,7 @@ export function filesBinding(options: FilesBindingOptions = {}): BindingModule {
         try {
           return readFileSync(join(dir, p), 'utf8');
         } catch (e) {
-          return (e as NodeJS.ErrnoException).code === 'ENOENT'
-            ? null
-            : undefined;
+          return isObject(e) && e.code === 'ENOENT' ? null : undefined;
         }
       };
       if (outsideState === 'worktree') return fromFs(root());

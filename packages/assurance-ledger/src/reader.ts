@@ -1,4 +1,5 @@
 import { decisionDigest, statementDigest } from './digest';
+import { idOf, isObject } from './guards';
 import {
   type AssuranceModule,
   type ModuleRegistry,
@@ -14,14 +15,13 @@ import type {
   ClaimContent,
   DecisionRecord,
   Failure,
-  Ledger,
-  LedgerRecord,
   Principal,
   Proof,
   Sets,
   SettleItem,
   StatementRecord,
   Tier,
+  UncheckedLedger,
 } from './types';
 
 export type IdKind = 'claim' | 'decision' | 'statement';
@@ -90,7 +90,10 @@ export interface DecisionState {
 export interface LedgerView {
   assuranceLedger: string;
   namespace: string;
-  records: LedgerRecord[];
+  /**
+   * Every record, valid or not. The maps below hold only what valid ones say.
+   */
+  records: readonly unknown[];
   /**
    * Claims in the order they were first settled.
    */
@@ -164,16 +167,18 @@ const article = (kind: string) =>
  * other effects are not applied.
  */
 export async function readLedger(
-  ledger: Pick<Ledger, 'assuranceLedger' | 'namespace' | 'records'>,
+  ledger: Pick<UncheckedLedger, 'assuranceLedger' | 'namespace' | 'records'>,
   options: ReadOptions = {},
 ): Promise<LedgerView> {
   const registry = toRegistry(options.modules);
   const isNew = options.isNew ?? (() => true);
-  const records = Array.isArray(ledger.records) ? ledger.records : [];
-  const namespace = ledger.namespace;
+  const records: readonly unknown[] = Array.isArray(ledger.records)
+    ? ledger.records
+    : [];
+  const namespace = String(ledger.namespace);
 
   const view: LedgerView = {
-    assuranceLedger: ledger.assuranceLedger,
+    assuranceLedger: String(ledger.assuranceLedger),
     namespace,
     records,
     claims: new Map(),
@@ -315,8 +320,7 @@ export async function readLedger(
   const inCycle = (start: string): boolean => {
     const seen = new Set<string>();
     const stack = [start];
-    while (stack.length) {
-      const id = stack.pop() as string;
+    for (let id = stack.pop(); id !== undefined; id = stack.pop()) {
       for (const dep of claims.get(id)?.content?.dependsOn ?? []) {
         if (dep.includes('/')) continue;
         if (dep === start) return true;
@@ -434,10 +438,12 @@ export async function readLedger(
   };
 
   for (let index = 0; index < records.length; index++) {
-    const r = records[index] as LedgerRecord;
-    const rec = r as unknown as Record<string, unknown>;
-    const id = typeof rec?.id === 'string' ? rec.id : undefined;
-    const schema = validateRecord(r);
+    const given = records[index];
+    const { type, acceptedBy } = isObject(given)
+      ? given
+      : { type: undefined, acceptedBy: undefined };
+    const id = idOf(given);
+    const schema = validateRecord(given);
     if (!schema.valid) {
       fail(
         1,
@@ -455,11 +461,10 @@ export async function readLedger(
           `id ${id} is already used by ${article(prior)}; ids are never reused`,
           id,
         );
-      else if (rec.type === 'decision' || rec.type === 'statement')
-        ids.set(id, rec.type);
+      else if (type === 'decision' || type === 'statement') ids.set(id, type);
     }
 
-    if (index === 0 && rec?.type !== 'decision') {
+    if (index === 0 && type !== 'decision') {
       fail(
         2,
         'the first record must be the genesis decision; no record precedes it',
@@ -467,13 +472,14 @@ export async function readLedger(
       );
     }
     if (
-      rec?.type === 'decision' &&
+      type === 'decision' &&
       isNew(index) &&
-      (!Array.isArray(rec.acceptedBy) || rec.acceptedBy.length === 0)
+      (!Array.isArray(acceptedBy) || acceptedBy.length === 0)
     ) {
       fail(2, 'decision has no acceptance', id);
     }
     if (!schema.valid || id === undefined) continue;
+    const r = schema.value;
 
     if (r.type === 'statement') {
       const st = r;

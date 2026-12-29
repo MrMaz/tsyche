@@ -104,12 +104,14 @@ export function parseJsonDetailed(text: string): ParsedJson {
     if (i >= text.length)
       throw new JsonSyntaxError('unterminated string', start);
     i++; // closing quote
-    let s: string;
+    let s: unknown;
     try {
-      s = JSON.parse(text.slice(start, i)) as string;
+      s = JSON.parse(text.slice(start, i));
     } catch {
-      throw new JsonSyntaxError('invalid string escape', start);
+      // not a string: reported below
     }
+    if (typeof s !== 'string')
+      throw new JsonSyntaxError('invalid string escape', start);
     if (hasLoneSurrogate(s))
       issues.push({
         pointer,
@@ -280,7 +282,7 @@ export function ijsonIssuesOf(value: unknown, pointer = ''): JsonIssue[] {
       return;
     }
     if (typeof v === 'object') {
-      for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+      for (const [k, x] of Object.entries(v)) {
         const child = `${p}/${escapePointer(k)}`;
         if (hasLoneSurrogate(k))
           out.push({

@@ -3,6 +3,7 @@ import { join } from 'node:path';
 
 import { check } from '../checker';
 import { head } from '../digest';
+import { idOf } from '../guards';
 import {
   LedgerLoadError,
   loadLedger,
@@ -66,7 +67,7 @@ describe('loading a ledger directory', () => {
     writeFileSync(join(a, 'ledger', '.DS_Store'), 'x');
     const loaded = loadLedgerDir(a);
     expect(loaded.issues).toEqual([]);
-    expect(loaded.ledger.records.map((r) => r.id)).toEqual(['g', 's1', 's2']);
+    expect(loaded.ledger.records.map(idOf)).toEqual(['g', 's1', 's2']);
     expect(loaded.files).toEqual([
       '0009-z-genesis.alr.json',
       '10-a-first.alr.json',
@@ -352,7 +353,7 @@ describe('loading a ledger at a git revision', () => {
   it('reads the directory as it was at each revision, read-only', () => {
     const first = loadLedgerAtGitRev(repo, 'HEAD~1', '.assurance');
     const now = loadLedgerAtGitRev(repo, 'HEAD', '.assurance/');
-    expect(first?.ledger.records.map((r) => r.id)).toEqual(['d1', 's2', 'd2']);
+    expect(first?.ledger.records.map(idOf)).toEqual(['d1', 's2', 'd2']);
     expect(now?.ledger.records).toHaveLength(7);
     expect(head(now!.ledger)).toBe(exampleHeads().last);
     expect(loadLedgerAtGitRev(repo, 'HEAD', '.')?.ledger.records).toHaveLength(
@@ -419,11 +420,7 @@ describe('loading a ledger at a git revision', () => {
       git(r, 'add', '.');
       git(r, 'commit', '-q', '-m', 'links');
       const loaded = loadLedgerAtGitRev(r, 'HEAD', '.assurance')!;
-      expect(loaded.ledger.records.map((x) => x.id)).toEqual([
-        'd1',
-        's2',
-        'd2',
-      ]);
+      expect(loaded.ledger.records.map(idOf)).toEqual(['d1', 's2', 'd2']);
       expect(loaded.issues.map((i) => i.reason)).toEqual([
         'ledger/0004-linked.alr.json is a symlink; only regular files may be in ledger/',
         'ledger/0005-dir.alr.json/ is not a range folder (0000-0099, 0100-0199, …); only record files, range folders and dotfiles may be in ledger/',
