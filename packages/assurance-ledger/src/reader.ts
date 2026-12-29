@@ -164,7 +164,8 @@ const article = (kind: string) =>
 /**
  * Read a ledger in order (core §5), checking invariants 1–4 record by record.
  * Schema-invalid records are reported and their ids registered, but their
- * other effects are not applied.
+ * other effects are not applied. What else fails after the first of them is
+ * only counted.
  */
 export async function readLedger(
   ledger: Pick<UncheckedLedger, 'assuranceLedger' | 'namespace' | 'records'>,
@@ -202,11 +203,22 @@ export async function readLedger(
     failures,
   } = view;
 
-  const fail = (invariant: 1 | 2 | 3 | 4, reason: string, record?: unknown) => {
+  // an invalid record isn't applied, so what fails after it may only follow from that
+  let firstInvalid: number | undefined;
+  let after = 0;
+  const report = (
+    invariant: 1 | 2 | 3 | 4,
+    reason: string,
+    record?: unknown,
+  ) => {
     const ref = asRef(record);
     failures.push(
       ref ? { invariant, reason, record: ref } : { invariant, reason },
     );
+  };
+  const fail = (invariant: 1 | 2 | 3 | 4, reason: string, record?: unknown) => {
+    if (firstInvalid === undefined) report(invariant, reason, record);
+    else after++;
   };
 
   const verify = async (
@@ -445,7 +457,7 @@ export async function readLedger(
     const id = idOf(given);
     const schema = validateRecord(given);
     if (!schema.valid) {
-      fail(
+      report(
         1,
         `record ${index} does not validate against the schema: ${schema.errors.slice(0, 5).join('; ')}`,
         id,
@@ -478,6 +490,7 @@ export async function readLedger(
     ) {
       fail(2, 'decision has no acceptance', id);
     }
+    if (!schema.valid) firstInvalid ??= index;
     if (!schema.valid || id === undefined) continue;
     const r = schema.value;
 
@@ -788,5 +801,10 @@ export async function readLedger(
       fail(2, 'the roster has no human after this decision', id);
     decisions.set(id, { id, index, record: d });
   }
+  if (after)
+    report(
+      1,
+      `${after} more problem${after === 1 ? '' : 's'} after record ${firstInvalid}, which may follow from it; fix the invalid records first`,
+    );
   return view;
 }

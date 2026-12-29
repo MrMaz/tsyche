@@ -8,6 +8,9 @@
   unchanged. `checkEvidence` also fails when the view it is given has failures.
 - **Breaking: `evidence` fails when the checker lacks a module the ledger requires**, as
   `check` does. Before, it passed, with that module's subjects under `notChecked`.
+- `check` lists the records that don't validate against the schema, and only counts the
+  problems after the first of them, which may follow from it.
+- **Docs.** What the format version promises during alpha.
 
 ## 0.1.0-alpha.4
 

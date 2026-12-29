@@ -8,6 +8,12 @@ A checker, a brief builder, head computation and mirror reporting for the
 > are registered as `files-provisional@0.1` and `ts-provisional@0.1`, never under the ids
 > of the real Files and TypeScript binding modules, whose specs aren't published yet.
 >
+> The format version stays `0.1` during alpha, although a new release may change the
+> vocabulary. Only the current words are valid: a ledger that uses replaced ones fails
+> `check`, and stays on the release that wrote it or starts again. The
+> [changelog](https://github.com/MrMaz/tsyche/blob/main/packages/assurance-ledger/CHANGELOG.md)
+> lists each such change.
+>
 > The Core spec is not published yet either. `§` numbers in the schema and the TSDoc
 > refer to it. This README defines what you need without it.
 
@@ -612,8 +618,9 @@ const result = await checkEvidence(
 ```
 
 `checkEvidence` fails when the view has failures. The view doesn't hold what was wrong with
-the files themselves: pass `formFailures(ledger, issues)`, with the `issues` from
-`loadLedger`, as `problems` of kind `ledger`.
+the files themselves: pass
+`formFailures(ledger, issues, { schema: false })`, with the `issues` from `loadLedger`, as
+`problems` of kind `ledger`.
 
 ### Profiles
 
