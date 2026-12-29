@@ -9,17 +9,23 @@ import {
 import { dirname, join } from 'node:path';
 
 import type { CoversRun } from '../covers-run';
-import { decisionDigest } from '../digest';
+import { decisionDigest, statementDigest } from '../digest';
 import { validateEvidenceResult } from '../schemas-extra';
 
 import {
+  ALICE,
   AT,
+  BOB,
+  BOT,
   content,
   evidenceLedger,
+  genesis,
   git,
   ledger,
   removeScratch,
   scratch,
+  sign,
+  statement,
   writeLedgerDir,
 } from './helpers';
 
@@ -1254,10 +1260,18 @@ describe('CLI: drafting, accepting and appending', () => {
       cli(['accept', '--ledger', dir, '--draft', p, '--principal', 'alice'])
         .err,
     ).toMatch(/not a decision; append statements/);
-    const appended = cli(['append', '--ledger', dir, '--draft', p]);
+    const appended = cli([
+      'append',
+      '--ledger',
+      dir,
+      '--draft',
+      p,
+      '--principal',
+      'alice',
+    ]);
     expect(appended.code).toBe(0);
     expect(appended.out).toMatch(
-      /appended P-9: .*ledger\/0009-one-better\.alr\.json[\s\S]*Review of the pull request/,
+      /appended P-9 \(sponsored by alice\): .*ledger\/0009-one-better\.alr\.json[\s\S]*Review of the pull request/,
     );
     expect(existsSync(p)).toBe(false);
 
@@ -1316,6 +1330,258 @@ describe('CLI: drafting, accepting and appending', () => {
     ).toBe(0);
     expect(files()[9]).toBe('0010-it-leaks-a-token.alr.json');
     expect(cli(['check', '--ledger', dir]).code).toBe(0);
+  });
+
+  describe('sponsoring a proposal', () => {
+    const newProposal = (by: string) => {
+      const file = join(tmp, 'p.json');
+      writeFileSync(file, JSON.stringify(content('Nine.', ['ts:pkg#A'])));
+      const r = cli(
+        `new proposal --ledger ${dir} --id P-9 --by ${by} --content ${file} --reason useful`.split(
+          ' ',
+        ),
+      );
+      expect(r.code).toBe(0);
+      return join(drafts(), 'P-9.alr.json');
+    };
+    const newFinding = (stance: string) => {
+      const r = cli(
+        `new finding --ledger ${dir} --id F-9 --by bot --stance ${stance} --about C-1 --content Hm`.split(
+          ' ',
+        ),
+      );
+      expect(r.code).toBe(0);
+      return join(drafts(), 'F-9.alr.json');
+    };
+    const append = (draft: string, ...sponsor: string[]) =>
+      cli([
+        'append',
+        '--ledger',
+        dir,
+        '--draft',
+        draft,
+        ...sponsor.flatMap((p) => ['--principal', p]),
+      ]);
+
+    it.each(['bot', 'ci'])(
+      'refuses a proposal by %s without a sponsor, changing nothing',
+      (by) => {
+        const p = newProposal(by);
+        const before = readFileSync(p, 'utf8');
+        const r = append(p);
+        expect(r.code).toBe(1);
+        expect(r.err).toMatch(/needs a human sponsor[\s\S]*--principal/);
+        expect(readFileSync(p, 'utf8')).toBe(before);
+        expect(files()).toHaveLength(8);
+      },
+    );
+
+    it('appends a sponsored proposal, read as assisted', () => {
+      const p = newProposal('bot');
+      expect(append(p, 'alice').code).toBe(0);
+      expect(existsSync(p)).toBe(false);
+      expect(cli(['check', '--ledger', dir]).code).toBe(0);
+      const brief = JSON.parse(
+        cli(['brief', '--ledger', dir, '--locator', 'ts:pkg#A', '--json']).out,
+      );
+      expect(brief.open).toEqual([
+        expect.objectContaining({ statement: 'P-9', tier: 'assisted' }),
+      ]);
+    });
+
+    it('accepts an approval the draft already carries, and refuses a stale one', () => {
+      const p = newProposal('bot');
+      const draft = JSON.parse(readFileSync(p, 'utf8'));
+      const approvedBy = [
+        { principal: 'alice', digest: statementDigest(draft) },
+      ];
+      writeFileSync(p, JSON.stringify({ ...draft, at: AT, approvedBy }));
+      expect(append(p).err).toMatch(/no approval in approvedBy counts/);
+      writeFileSync(p, JSON.stringify({ ...draft, approvedBy }));
+      expect(append(p, 'bob').err).toMatch(/already has approvedBy/);
+      expect(append(p).code).toBe(0);
+    });
+
+    it('refuses a sponsor who is not a human on the roster', () => {
+      const p = newProposal('bot');
+      for (const who of ['bot', 'carol']) {
+        const r = append(p, who);
+        expect(r.code).toBe(1);
+        expect(r.err).toContain(who);
+      }
+      expect(files()).toHaveLength(8);
+    });
+
+    it("appends a human's proposal without a sponsor, and refuses one", () => {
+      const p = newProposal('bob');
+      expect(append(p, 'alice').err).toMatch(/by a human/);
+      expect(append(p).code).toBe(0);
+    });
+
+    it.each(['notes', 'opposes'])(
+      "appends an agent's finding (%s) unaided, and refuses a sponsor",
+      (stance) => {
+        const f = newFinding(stance);
+        expect(append(f, 'alice').err).toMatch(/only a proposal/);
+        expect(append(f).code).toBe(0);
+      },
+    );
+
+    it("refuses a proposal by unknown, which can't be sponsored", () => {
+      const p = newProposal('bot');
+      const draft = JSON.parse(readFileSync(p, 'utf8'));
+      writeFileSync(p, JSON.stringify({ ...draft, by: 'unknown' }));
+      expect(append(p).err).toMatch(/no known author can't be sponsored/);
+    });
+
+    it('needs proofs that verify when the ledger requires a proof scheme', () => {
+      const g = genesis({
+        sets: {
+          roster: { add: [ALICE, BOB, BOT] },
+          modules: { require: ['fake-sig@1'] },
+        },
+      });
+      const [a] = g.acceptedBy;
+      const proved = writeLedgerDir(
+        scratch('cli-proofs'),
+        ledger({ ...g, acceptedBy: [{ ...a, proof: sign(ALICE, a.digest) }] }),
+      );
+      writeFileSync(
+        join(proved, 'config.mjs'),
+        `export default { modules: [{ kind: 'proof-scheme', id: 'fake-sig', version: '1',
+          verify: (digest, proof, identity) => !!identity && proof.value === identity.value + ':' + digest }] };\n`,
+      );
+      const draft = join(proved, 'draft.json');
+      const add = (record: object, ...rest: string[]) => {
+        writeFileSync(draft, JSON.stringify(record));
+        return cli(['append', '--ledger', proved, '--draft', draft, ...rest]);
+      };
+      const proposal = (by: string) =>
+        statement({
+          id: `P-${by}`,
+          by,
+          stance: 'proposes',
+          proposal: { content: content('Nine.'), reason: 'useful' },
+        });
+      try {
+        expect(add(proposal('bob')).err).toMatch(/requires a proof/);
+        const p = proposal('bot');
+        const digest = statementDigest(p);
+        expect(add(p, '--principal', 'alice').err).toMatch(/requires a proof/);
+        const signed = { ...p, proof: sign(BOT, digest) };
+        expect(add(signed, '--principal', 'alice').err).toMatch(
+          /no approval in approvedBy counts/,
+        );
+        const ok = add({
+          ...signed,
+          approvedBy: [
+            { principal: 'alice', digest, proof: sign(ALICE, digest) },
+          ],
+        });
+        expect(ok.err).toBe('');
+        expect(ok.code).toBe(0);
+      } finally {
+        removeScratch(dirname(proved));
+      }
+    });
+
+    it('refuses a draft that does not validate before sponsoring it', () => {
+      const p = newProposal('bot');
+      writeFileSync(p, '{"type":"statement","stance":"proposes"}');
+      expect(append(p, 'alice').err).toMatch(/does not validate/);
+    });
+  });
+
+  describe('reject', () => {
+    const reject = (where: string, principal: string, ...ids: string[]) =>
+      cli([
+        'reject',
+        '--ledger',
+        where,
+        '--id',
+        'd3',
+        ...ids.flatMap((id) => ['--statement', id]),
+        '--principal',
+        principal,
+        '--reason',
+        'not worth it',
+      ]);
+
+    it('declines several proposals with one record, which passes against the base', () => {
+      git(tmp, 'init', '-q');
+      git(tmp, 'add', '-A');
+      git(tmp, 'commit', '-qm', 'base');
+      const r = reject(dir, 'alice', 'P-1', 'P-2');
+      expect(r.err).toBe('');
+      expect(r.code).toBe(0);
+      expect(r.out).toMatch(
+        /rejected P-1, P-2 in d3 by alice: appended .*ledger\/0009-reject-p-1-p-2\.alr\.json/,
+      );
+      expect(files()).toHaveLength(9);
+      expect(existsSync(drafts())).toBe(false);
+      expect(
+        cli(['check', '--ledger', '.assurance', '--base-rev', 'HEAD'], tmp)
+          .code,
+      ).toBe(0);
+      const brief = JSON.parse(
+        cli([
+          'brief',
+          '--ledger',
+          dir,
+          '--locator',
+          'ts:pkg#G',
+          '--locator',
+          'ts:pkg#H',
+          '--json',
+        ]).out,
+      );
+      expect(brief.open).toEqual([]);
+      expect(brief.declined).toEqual([
+        expect.objectContaining({ statement: 'P-1', reason: 'not worth it' }),
+        expect.objectContaining({ statement: 'P-2', reason: 'not worth it' }),
+      ]);
+    });
+
+    it('follows range folders', () => {
+      const l = evidenceLedger();
+      const folders = writeLedgerDir(
+        scratch('cli-reject'),
+        l,
+        l.records.map((_, i) => `0000-0099/${92 + i}-r.alr.json`),
+      );
+      writeFileSync(
+        join(folders, 'config.mjs'),
+        `export default { modules: [${BINDING}] };\n`,
+      );
+      try {
+        expect(reject(folders, 'alice', 'P-1').code).toBe(0);
+        expect(readdirSync(join(folders, 'ledger', '0100-0199'))).toEqual([
+          '0100-reject-p-1.alr.json',
+        ]);
+      } finally {
+        removeScratch(dirname(folders));
+      }
+    });
+
+    it('refuses what is not an open proposal, or an acceptor who is not a human, and writes nothing', () => {
+      const cases: [string, string[], RegExp][] = [
+        ['alice', ['P-1', 'P-404'], /P-404 is not a statement/],
+        ['alice', ['P-3'], /P-3 is not open/],
+        ['alice', ['N-1'], /N-1 is not a proposal/],
+        ['bot', ['P-1'], /acceptor bot is an agent, not a human/],
+        ['carol', ['P-1'], /acceptor carol is not on the roster/],
+      ];
+      for (const [who, ids, message] of cases) {
+        const r = reject(dir, who, ...ids);
+        expect(r.code).toBe(1);
+        expect(r.err).toMatch(message);
+      }
+      expect(files()).toHaveLength(8);
+    });
+
+    it('needs at least one --statement', () => {
+      expect(reject(dir, 'alice').code).toBe(2);
+    });
   });
 
   it('new finding refuses a duplicate of an open statement, printing its id', () => {

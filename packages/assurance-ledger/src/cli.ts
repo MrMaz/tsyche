@@ -24,16 +24,19 @@ import {
   draftDecision,
   draftFinding,
   draftProposal,
+  draftRejection,
   placeholderPaths,
   proposalContent,
   recordFileName,
   recordTime,
+  sponsorStatement,
 } from './authoring';
 import { builtinModules } from './bindings';
 import { buildBrief } from './brief';
 import { changedPaths, locatorsForPaths } from './changed';
 import {
   type CheckOptions,
+  type CheckOutcome,
   checkLedger,
   formFailures,
   missingModules,
@@ -76,6 +79,7 @@ import type {
   Failure,
   Ledger,
   LedgerRecord,
+  StatementRecord,
 } from './types';
 
 const USAGE = `assurance-ledger: Assurance Ledger Core v0.1 (draft) tools
@@ -100,10 +104,12 @@ Usage:
   assurance-ledger new finding --id <ID> --by <principal> --stance notes|opposes [--about <CLAIM>]
                          --content <text> [--fingerprint <fp>] [--at <date-time>] [--ledger <dir>]
   assurance-ledger accept --draft <file> --principal <human id> [--ledger <dir>] [--config <file> | --no-config]
-  assurance-ledger append --draft <file> [--ledger <dir>] [--config <file> | --no-config]
+  assurance-ledger append --draft <file> [--principal <human id>] [--ledger <dir>] [--config <file> | --no-config]
+  assurance-ledger reject --id <ID> --statement <PROPOSAL>... --principal <human id> --reason <text>
+                         [--title <text>] [--at <date-time>] [--ledger <dir>] [--config <file> | --no-config]
 
 --ledger     a ledger directory (.assurance, or a directory containing one) or a
-             single-file ledger. Default: ./.assurance. new, accept and append need a directory.
+             single-file ledger. Default: ./.assurance. new, accept, append and reject need a directory.
 --config     config.json (data: { builtins?: boolean, evidence?: { resolveSubjects?: boolean } })
              or an ES module exporting { modules?: [...], profiles?: [...], builtins?: boolean,
              evidence?: {...} }. Default: config.json, else config.mjs, in the ledger directory
@@ -142,15 +148,17 @@ Usage:
 --by         the statement's author; must be on the roster.
 --about      the claim concerned; required with --stance opposes.
 --draft      accept, append: the draft file to add.
---principal  accept: the human on the roster who accepts the decision.
+--principal  accept, reject: the human on the roster who accepts the decision.
+             append: the human who sponsors an agent's or service's proposal (required for one).
+--statement  reject: an open proposal to decline; repeatable. One decision declines them all.
 
 Drafts are written to <ledger dir>/drafts/, which the loader ignores. accept and append
 never edit existing records: they validate the draft, append it as the next numbered
-file in ledger/ and delete the draft.
+file in ledger/ and delete the draft. reject adds its decision directly, with no draft.
 
 Exit codes: 0 pass, 1 the ledger or the evidence fails (check, evidence), has problems
-(brief, head, report), or a draft is refused (new, accept, append); 2 usage, load,
-configuration or internal error.`;
+(brief, head, report), or a record is refused (new, accept, append, reject); 2 usage,
+load, configuration or internal error.`;
 
 /**
  * Exit 2, with usage.
@@ -190,6 +198,7 @@ const VALUE_FLAGS = new Set([
   'content',
   'reason',
   'stance',
+  'statement',
   'fingerprint',
   'draft',
   'principal',
@@ -289,7 +298,19 @@ const ALLOWED: Record<string, string[]> = {
     'help',
   ],
   accept: ['ledger', 'draft', 'principal', 'config', 'no-config', 'help'],
-  append: ['ledger', 'draft', 'config', 'no-config', 'help'],
+  append: ['ledger', 'draft', 'principal', 'config', 'no-config', 'help'],
+  reject: [
+    'ledger',
+    'id',
+    'at',
+    'title',
+    'statement',
+    'principal',
+    'reason',
+    'config',
+    'no-config',
+    'help',
+  ],
 };
 const HEAD = /^sha256:[a-f0-9]{64}$/;
 
@@ -1552,30 +1573,99 @@ function refuseWith(what: string, failures: Failure[]): never {
 }
 
 /**
- * accept (a decision, adding the acceptance) or append (a statement): validate, append as the next file, delete the draft.
+ * A ledger that passes its check, ready for one more record.
  */
-async function commitDraft(
-  args: Args,
-  mode: 'accept' | 'append',
-): Promise<number> {
-  const draftPath = resolve(required(args, 'draft'));
-  const principal = mode === 'accept' ? required(args, 'principal') : undefined;
+interface OpenLedger {
+  dir: string;
+  loaded: LoadedLedger;
+  registry: ModuleRegistry;
+  view: LedgerView;
+}
+
+/**
+ * Load the ledger to add a record to; refused if it already fails its check.
+ */
+async function openLedger(args: Args): Promise<OpenLedger> {
   const { loc, dir } = ledgerDir(args);
-  if (!existsSync(draftPath))
-    throw new UsageError(`draft not found: ${draftPath}`);
   const registry = await loadModules(args, loc);
   const loaded = load(loc.path);
-
-  const before = await checkLedger(loaded.ledger, {
+  const { result, view } = await checkLedger(loaded.ledger, {
     modules: registry,
     issues: loaded.issues,
   });
-  if (!before.result.pass)
+  if (!result.pass)
     refuseWith(
       'the ledger already fails its check; fix it before adding to it',
-      before.result.failures,
+      result.failures,
     );
+  return { dir, loaded, registry, view };
+}
 
+/**
+ * Append a record as the next numbered file, if the ledger still passes with
+ * it. `guard` may refuse it, given the ledger as it would be. Returns the
+ * file's path, as shown.
+ */
+async function addRecord(
+  { dir, loaded, registry }: OpenLedger,
+  record: LedgerRecord,
+  what: string,
+  guard?: (after: CheckOutcome) => void,
+): Promise<string> {
+  const schema = validateRecord(record);
+  if (!schema.valid)
+    throw new RefusedError(
+      `${what} does not validate against the schema: ${schema.errors.slice(0, 8).join('; ')}`,
+    );
+  const after = await checkLedger(
+    { ...loaded.ledger, records: [...loaded.ledger.records, record] },
+    { base: loaded.ledger, modules: registry, issues: loaded.issues },
+  );
+  if (!after.result.pass)
+    refuseWith(
+      `${what} would make the ledger fail its check`,
+      after.result.failures,
+    );
+  guard?.(after);
+
+  // A new record follows the ledger's layout; a ledger with no records yet
+  // starts with range folders.
+  const name = recordFileName(
+    (loaded.files ?? []).map((f) => basename(f)),
+    record as unknown as Parameters<typeof recordFileName>[1],
+  );
+  const ledgerFolder =
+    loaded.layout === 'flat'
+      ? join(dir, 'ledger')
+      : join(dir, 'ledger', recordFolderFor(name));
+  mkdirSync(ledgerFolder, { recursive: true });
+  const file = join(ledgerFolder, name);
+  writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`, { flag: 'wx' });
+  return relative(process.cwd(), file) || name;
+}
+
+/**
+ * A decision draft with the acceptance of `principal` added.
+ */
+function acceptedBy(draft: object, principal: string): DecisionRecord {
+  return {
+    ...(draft as DecisionRecord),
+    acceptedBy: [
+      {
+        principal,
+        digest: decisionDigest(draft as Record<string, unknown>),
+      },
+    ],
+  };
+}
+
+const acceptanceNote = (record: DecisionRecord) =>
+  `note: this acceptance is attribution, not proof: it records that ${record.acceptedBy[0].principal} accepted digest ${record.acceptedBy[0].digest}. Review of the pull request that adds this file is the guarantee.\n`;
+
+/**
+ * Read a draft file: a JSON object with no placeholder left in it.
+ */
+function readDraft(draftPath: string): Record<string, unknown> {
   let parsed;
   try {
     parsed = parseJsonDetailed(readFileSync(draftPath, 'utf8'));
@@ -1589,6 +1679,66 @@ async function commitDraft(
   const draft = parsed.value as Record<string, unknown> | null;
   if (!draft || typeof draft !== 'object' || Array.isArray(draft))
     throw new RefusedError(`${draftPath}: not a record`);
+  return draft;
+}
+
+/**
+ * Refuse a draft that still has placeholders.
+ */
+function refusePlaceholders(draftPath: string, draft: unknown): void {
+  const todo = placeholderPaths(draft);
+  if (todo.length)
+    throw new RefusedError(
+      `${draftPath} still has placeholders (${PLACEHOLDER}) at ${todo.join(', ')}; write them first`,
+    );
+}
+
+/**
+ * Refuse a proposal that neither a human wrote nor a human sponsored. This is
+ * a rule of `append`, not an invariant: `check` passes such a proposal.
+ */
+function requireSponsor({ view }: CheckOutcome, id: string): void {
+  const s = view.statements.get(id);
+  if (!s || s.record.stance !== 'proposes') return;
+  if (s.tier === 'human' || s.tier === 'assisted') return;
+  const { by, approvedBy } = s.record;
+  const what = `proposal ${id} by ${by}`;
+  if (by === 'unknown')
+    throw new RefusedError(
+      `${what}: a proposal with no known author can't be sponsored; name an author on the roster, or keep it as a draft`,
+    );
+  if (s.tier === 'unattributed')
+    throw new RefusedError(
+      `${what} reads as unattributed: the ledger requires a proof of its author, and it has none that verifies`,
+    );
+  if (approvedBy)
+    throw new RefusedError(
+      `${what} needs a human sponsor, and no approval in approvedBy counts: each must be by a human on the roster and carry the statement's digest, with a proof if the ledger requires one`,
+    );
+  throw new RefusedError(
+    `${what} needs a human sponsor; pass --principal <human id>, or keep it as a draft`,
+  );
+}
+
+/**
+ * accept (a decision, adding the acceptance) or append (a statement, adding a
+ * proposal's sponsor): validate, append as the next file, delete the draft.
+ */
+async function commitDraft(
+  args: Args,
+  mode: 'accept' | 'append',
+): Promise<number> {
+  const draftPath = resolve(required(args, 'draft'));
+  const principal =
+    mode === 'accept' || args.flags.has('principal')
+      ? required(args, 'principal')
+      : undefined;
+  ledgerDir(args); // a usage error comes before a missing draft
+  if (!existsSync(draftPath))
+    throw new UsageError(`draft not found: ${draftPath}`);
+  const target = await openLedger(args);
+
+  const draft = readDraft(draftPath);
   if (mode === 'accept' && draft.type !== 'decision')
     throw new RefusedError(
       `${draftPath} is not a decision; append statements with assurance-ledger append`,
@@ -1597,74 +1747,65 @@ async function commitDraft(
     throw new RefusedError(
       `${draftPath} is not a statement; decisions are added with assurance-ledger accept`,
     );
-  const todo = placeholderPaths(draft);
-  if (todo.length)
-    throw new RefusedError(
-      `${draftPath} still has placeholders (${PLACEHOLDER}) at ${todo.join(', ')}; write them first`,
-    );
+  refusePlaceholders(draftPath, draft);
 
-  let record: LedgerRecord;
   if (mode === 'accept') {
     if ('acceptedBy' in draft)
       throw new RefusedError(
         `${draftPath} already has acceptedBy; a draft is accepted only by this command`,
       );
-    const digest = decisionDigest(draft);
-    record = {
-      ...(draft as unknown as DecisionRecord),
-      acceptedBy: [{ principal: principal as string, digest }],
-    };
-  } else {
-    record = draft as unknown as LedgerRecord;
+    const record = acceptedBy(draft, principal as string);
+    const shown = await addRecord(target, record, draftPath);
+    unlinkSync(draftPath);
+    process.stdout.write(
+      `accepted ${record.id} by ${principal}: appended ${shown}, removed the draft\n${acceptanceNote(record)}`,
+    );
+    return 0;
   }
-  const schema = validateRecord(record);
-  if (!schema.valid)
-    throw new RefusedError(
-      `${draftPath} does not validate against the schema: ${schema.errors.slice(0, 8).join('; ')}`,
-    );
-  const after = await checkLedger(
-    { ...loaded.ledger, records: [...loaded.ledger.records, record] },
-    { base: loaded.ledger, modules: registry, issues: loaded.issues },
-  );
-  if (!after.result.pass)
-    refuseWith(
-      `${basename(draftPath)} would make the ledger fail its check`,
-      after.result.failures,
-    );
 
-  // A new record follows the ledger's layout; a ledger with no records yet
-  // starts with range folders.
-  const name = recordFileName(
-    (loaded.files ?? []).map((f) => basename(f)),
-    record as unknown as Parameters<typeof recordFileName>[1],
-  );
-  const ledgerFolder =
-    loaded.layout === 'flat'
-      ? join(dir, 'ledger')
-      : join(dir, 'ledger', recordFolderFor(name));
-  mkdirSync(ledgerFolder, { recursive: true });
-  writeFileSync(
-    join(ledgerFolder, name),
-    `${JSON.stringify(record, null, 2)}\n`,
-    { flag: 'wx' },
+  const statement = draft as unknown as StatementRecord;
+  // sponsoring reads the draft's fields, so an invalid one is left to addRecord to refuse
+  const record =
+    principal !== undefined && validateRecord(draft).valid
+      ? authoring(() => sponsorStatement(target.view, statement, principal))
+      : statement;
+  const shown = await addRecord(target, record, draftPath, (after) =>
+    requireSponsor(after, record.id),
   );
   unlinkSync(draftPath);
-  const shown = relative(process.cwd(), join(ledgerFolder, name)) || name;
-  if (mode === 'accept') {
-    process.stdout.write(
-      `accepted ${record.id} by ${principal}: appended ${shown}, removed the draft\n`,
-    );
-    process.stdout.write(
-      `note: this acceptance is attribution, not proof: it records that ${principal} accepted digest ${(record as DecisionRecord).acceptedBy[0].digest}. Review of the pull request that adds this file is the guarantee.\n`,
-    );
-  } else {
-    process.stdout.write(
-      `appended ${record.id}: ${shown}, removed the draft\n`,
-    );
-    process.stdout.write(
-      "note: the statement's author is attribution, not proof. Review of the pull request that adds this file is the guarantee.\n",
-    );
-  }
+  process.stdout.write(
+    `appended ${record.id}${principal !== undefined ? ` (sponsored by ${principal})` : ''}: ${shown}, removed the draft\n` +
+      `note: the statement's author${principal !== undefined ? ' and sponsor are' : ' is'} attribution, not proof. Review of the pull request that adds this file is the guarantee.\n`,
+  );
+  return 0;
+}
+
+/**
+ * reject: decline open proposals with one accepted decision, added directly.
+ */
+async function rejectCommand(args: Args): Promise<number> {
+  const id = required(args, 'id');
+  const statements = args.flags.get('statement') ?? [];
+  if (!statements.length) throw new UsageError('--statement is required');
+  const principal = required(args, 'principal');
+  const reason = required(args, 'reason');
+  const title = one(args, 'title');
+  const at = draftTime(args);
+  const target = await openLedger(args);
+  const draft = authoring(() =>
+    draftRejection(target.view, {
+      id,
+      at,
+      statements,
+      reason,
+      ...(title !== undefined ? { title } : {}),
+    }),
+  );
+  const record = acceptedBy(draft, principal);
+  const shown = await addRecord(target, record, `decision ${id}`);
+  process.stdout.write(
+    `rejected ${statements.join(', ')} in ${id} by ${principal}: appended ${shown}\n${acceptanceNote(record)}`,
+  );
   return 0;
 }
 
@@ -1691,6 +1832,7 @@ async function main(argv: string[]): Promise<number> {
   if (args.command === 'new finding') return newFinding(args);
   if (args.command === 'accept') return commitDraft(args, 'accept');
   if (args.command === 'append') return commitDraft(args, 'append');
+  if (args.command === 'reject') return rejectCommand(args);
   throw new UsageError(`unknown command ${args.command}`);
 }
 

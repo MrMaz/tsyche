@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.0-alpha.3
+
+- **Breaking: agents' proposals need a sponsor.** `append` refuses a proposal by an agent
+  or service unless a human on the roster sponsors it with `--principal`, which records
+  their approval in `approvedBy`. Notes and objections are added
+  as before, and so are humans' proposals, unless the ledger requires a proof they lack. A
+  proposal by `unknown` is refused. This is a rule of `append`, not an invariant: existing ledgers still pass
+  `check`.
+- **`reject`.** Declines one or more open proposals with a single accepted decision, with
+  no draft to write.
+- **API.** `sponsorStatement` and `draftRejection`.
+- **Docs.** Drafts are working files outside the ledger; commit them, so changes to them
+  are reviewed.
+
 ## 0.1.0-alpha.2
 
 - **Range folders.** A directory ledger may keep its record files in folders of 100

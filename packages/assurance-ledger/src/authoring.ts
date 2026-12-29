@@ -1,4 +1,4 @@
-import { jcs } from './digest';
+import { jcs, statementDigest } from './digest';
 import { RECORD_FILE } from './loader';
 import { type LedgerView, isOpen } from './reader';
 import { validateClaimContent, validateTimestamp } from './schema';
@@ -329,6 +329,88 @@ export function draftProposal(
       reason: input.reason,
     },
   };
+}
+
+/**
+ * A proposal by an agent or service with a human's approval of it added: its
+ * sponsor. The approval carries the statement's digest, which makes the
+ * statement `assisted` (core §5). Refuses where an approval would mean
+ * nothing: a human's own proposal, or a note or objection.
+ */
+export function sponsorStatement(
+  view: LedgerView,
+  record: StatementRecord,
+  principal: string,
+): StatementRecord {
+  if (record.stance !== 'proposes')
+    throw new AuthoringError(
+      `sponsor: only a proposal takes a sponsor, and ${record.id} is not one`,
+    );
+  if (record.approvedBy)
+    throw new AuthoringError(`sponsor: ${record.id} already has approvedBy`);
+  onRoster(view, record.by, 'by:');
+  if (view.roster.get(record.by)?.kind === 'human')
+    throw new AuthoringError(
+      `sponsor: ${record.id} is by a human, ${record.by}, and needs no sponsor`,
+    );
+  onRoster(view, principal, 'sponsor:');
+  const kind = view.roster.get(principal)?.kind;
+  if (kind !== undefined && kind !== 'human')
+    throw new AuthoringError(
+      `sponsor: ${principal} is ${article(kind)}, not a human`,
+    );
+  return {
+    ...record,
+    approvedBy: [{ principal, digest: statementDigest(record) }],
+  };
+}
+
+export interface RejectionDraftInput {
+  id: string;
+  /**
+   * When it was made; default: now, with the local offset.
+   */
+  at?: string;
+  /**
+   * Default: `Reject <ids>`.
+   */
+  title?: string;
+  /**
+   * The open proposals to decline.
+   */
+  statements: string[];
+  /**
+   * Why; the same for each of them.
+   */
+  reason: string;
+}
+
+/**
+ * Draft one decision that declines open proposals, all for the same reason.
+ */
+export function draftRejection(
+  view: LedgerView,
+  input: RejectionDraftInput,
+): DecisionDraft {
+  if (!input.statements.length)
+    throw new AuthoringError('reject: name at least one proposal');
+  if (!input.reason?.trim())
+    throw new AuthoringError('reject: a rejection needs a reason');
+  for (const id of input.statements) {
+    const s = view.statements.get(id);
+    if (s && s.record.stance !== 'proposes')
+      throw new AuthoringError(`reject: ${id} is not a proposal`);
+  }
+  return draftDecision(view, {
+    id: input.id,
+    ...(input.at !== undefined ? { at: input.at } : {}),
+    title: input.title ?? `Reject ${input.statements.join(', ')}`,
+    answers: input.statements.map((statement) => ({
+      statement,
+      outcome: 'declined',
+      reason: input.reason,
+    })),
+  });
 }
 
 export interface FindingDraftInput {
