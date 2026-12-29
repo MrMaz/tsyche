@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.0-alpha.6
+
+- **`export --claims id:<regex>`.** Exports only the claims whose id matches, in the index
+  too. A `dependsOn` that names a claim outside the export is marked `(not in this export)`,
+  and `export` prints which those are. A filter that matches nothing is refused.
+- **`export --no-subjects`.** Leaves out the claims' subjects, for a package that ships its
+  claims but not its source. Both options work with every format, those in a config included.
+- **Breaking: `export` deletes the files an earlier export wrote and this one doesn't**, so a
+  narrower export leaves nothing stale. Before, they stayed. It still never touches a file it
+  didn't write. A format from a config that returns fewer files than last time now has the
+  others deleted. `writeExport` includes them in the paths it returns.
+- **`mentions`.** Checks that the claim ids named in Markdown files are settled claims, and
+  prints the file and line of each that isn't. The config's new `mentions.pattern` says what
+  an id looks like. An earlier release refuses a `config.json` that has it.
+- **API.** `exportView`, `leftOutDependencies`, `withoutExports`, `checkMentions`,
+  `mentionsIn` and `mentionPatternProblem`.
+
 ## 0.1.0-alpha.5
 
 - **Fix: `evidence` no longer prints `PASS` when it exits 1.** The first line and `pass` in
