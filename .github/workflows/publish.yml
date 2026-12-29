@@ -17,32 +17,34 @@ jobs:
 
       - uses: pnpm/action-setup@v6
 
-      # npm Trusted Publishing (OIDC) needs npm CLI >= 11.5.1 and Node
-      # >= 22.14.0 — no NPM_TOKEN secret required. Configure this repo +
-      # workflow as a trusted publisher for each package on npmjs.com
-      # (package Settings > Trusted Publishers) before this workflow can
-      # publish it; the id-token: write permission above is what it uses.
+      # npm Trusted Publishing (OIDC): no NPM_TOKEN secret. Each package names
+      # this repo and workflow file as its trusted publisher on npmjs.com
+      # (package Settings > Trusted Publisher); the id-token: write permission
+      # above is what it uses. Leave `npm publish` unticked there: this
+      # workflow only stages a version, and a maintainer approves it with 2FA.
       - uses: actions/setup-node@v6
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
 
-      # Node 22 bundles npm 10, which can't do the OIDC token exchange
-      # (it publishes unauthenticated and gets a 404). pnpm publish hands
-      # the upload to this npm, so it must be upgraded.
-      - run: npm install -g npm@^11.5.1
+      # Node 22 bundles npm 10, which has neither the OIDC token exchange
+      # (>= 11.5.1) nor staged publishing (>= 11.15.0).
+      - run: npm install -g npm@^11.15.0
 
       - run: pnpm install --frozen-lockfile
 
       - run: pnpm check
 
-      # Publishes each public package whose version isn't on npm yet, so one
-      # tag push publishes whatever changed and skips the rest. npm 11 refuses
-      # a prerelease without a dist-tag: 1.2.0-alpha.3 goes out as "alpha",
-      # anything else as "latest".
-      # pnpm publish rewrites workspace:/catalog: specifiers before packing.
-      # --no-git-checks: a tag checkout is a detached HEAD, not main.
-      - name: Publish new package versions
+      # Stages each public package whose version isn't on npm yet, so one tag
+      # push stages whatever changed and skips the rest. Nothing is live until
+      # a maintainer approves it: the package's Staged Packages tab on
+      # npmjs.com, or `npm stage approve <id>`. A version already staged but
+      # not approved fails here; approve or reject it first.
+      # npm 11 refuses a prerelease without a dist-tag: 1.2.0-alpha.3 goes out
+      # as "alpha", anything else as "latest".
+      # pnpm packs, to rewrite workspace:/catalog: specifiers; `pnpm check`
+      # above built dist/. npm uploads the tarball, since pnpm can't stage.
+      - name: Stage new package versions
         run: |
           for dir in packages/*/; do
             [ -f "$dir/package.json" ] || continue
@@ -57,6 +59,9 @@ jobs:
               *-*) pre=${version#*-}; tag=${pre%%.*} ;;
               *) tag=latest ;;
             esac
-            echo "publishing $name@$version as $tag"
-            (cd "$dir" && pnpm publish --provenance --access public --no-git-checks --tag "$tag")
+            out=$(mktemp -d)
+            (cd "$dir" && pnpm pack --pack-destination "$out")
+            echo "staging $name@$version as $tag"
+            npm stage publish "$out"/*.tgz --provenance --access public --tag "$tag"
+            echo "- \`$name@$version\` is staged as \`$tag\`: [approve it](https://www.npmjs.com/package/$name) to publish" >> "$GITHUB_STEP_SUMMARY"
           done
