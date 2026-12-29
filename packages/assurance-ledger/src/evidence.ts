@@ -1,3 +1,4 @@
+import { moduleFailures } from './checker';
 import {
   type CaseRef,
   type CoversCase,
@@ -17,7 +18,7 @@ import {
 } from './modules';
 import { type LedgerView, isOpen } from './reader';
 import { validateEvidenceResult } from './schemas-extra';
-import type { ClaimContent, Ext } from './types';
+import type { ClaimContent, Ext, Failure } from './types';
 
 /**
  * What a profile is asked about: a settled claim or an open proposal.
@@ -108,9 +109,23 @@ export interface SubjectReport {
 }
 
 /**
+ * Why a check fails that isn't a finding about the evidence.
+ *
+ * - `ledger`: the ledger itself is not valid;
+ * - `command`: a command that ran the tests failed;
+ * - `report`: the written report is missing or out of date.
+ */
+export interface EvidenceProblem extends Failure {
+  kind: 'ledger' | 'command' | 'report';
+}
+
+/**
  * The evidence result (`schema/evidence-result.schema.json`).
  */
 export interface EvidenceResult {
+  /**
+   * True when there are no findings and no problems.
+   */
   pass: boolean;
   inputs: {
     head: string;
@@ -121,6 +136,10 @@ export interface EvidenceResult {
   };
   subjects: SubjectReport[];
   findings: EvidenceFinding[];
+  /**
+   * Left out when there are none.
+   */
+  problems?: EvidenceProblem[];
   /**
    * Subject locators of enforced claims that no binding could check (see {@link EvidenceOptions.resolveSubjects}).
    */
@@ -152,7 +171,8 @@ export interface EvidenceProfile {
 export interface EvidenceOptions {
   profiles?: readonly EvidenceProfile[];
   /**
-   * Module implementations: the ledger's required bindings check that subjects resolve.
+   * Module implementations: the ledger's required bindings check that subjects
+   * resolve. One the ledger requires and this lacks is a problem, as in `check`.
    */
   modules?: ModuleRegistry | Iterable<AssuranceModule>;
   /**
@@ -162,6 +182,11 @@ export interface EvidenceOptions {
    * `notChecked`. Default true; it has no effect without `modules`.
    */
   resolveSubjects?: boolean;
+  /**
+   * What else makes the check fail, such as what was found while loading the
+   * ledger. The view's own failures are always included.
+   */
+  problems?: readonly EvidenceProblem[];
 }
 
 const ref = (c: CoversCase): CaseRef => ({
@@ -263,6 +288,9 @@ export function invalidCoverReason(
   return undefined;
 }
 
+const passes = (r: EvidenceResult): boolean =>
+  !r.findings.length && !r.problems?.length;
+
 /**
  * Check a run's covers against a ledger.
  *
@@ -282,7 +310,8 @@ export function invalidCoverReason(
  * - Profiles may require covers where none is required by default, and add
  *   findings; they can't waive a requirement.
  *
- * `pass` is true when there are no findings. Deterministic for a given ledger,
+ * `pass` is true when there are no findings and no problems: a ledger that is
+ * not valid fails, whatever its covers say. Deterministic for a given ledger,
  * run and profiles.
  */
 export async function checkEvidence(
@@ -409,6 +438,15 @@ export async function checkEvidence(
   }
   findings.push(...duplicateFingerprints(view));
 
+  const problems: EvidenceProblem[] = [
+    ...(options.problems ?? []),
+    ...[
+      ...(options.modules === undefined
+        ? []
+        : moduleFailures(view, options.modules)),
+      ...view.failures,
+    ].map((f) => ({ kind: 'ledger' as const, ...f })),
+  ];
   const result: EvidenceResult = {
     pass: false,
     inputs: {
@@ -424,6 +462,7 @@ export async function checkEvidence(
     },
     subjects,
     findings: [...findings, ...profileErrors],
+    ...(problems.length ? { problems } : {}),
     ...(notChecked.length ? { notChecked } : {}),
   };
   const extra: EvidenceFinding[] = [];
@@ -432,9 +471,7 @@ export async function checkEvidence(
     try {
       // a copy with nothing shared, so a profile that edits it changes nothing else
       const snapshot = validateEvidenceResult(
-        JSON.parse(
-          JSON.stringify({ ...result, pass: result.findings.length === 0 }),
-        ),
+        JSON.parse(JSON.stringify({ ...result, pass: passes(result) })),
       );
       if (!snapshot.valid)
         throw new Error(
@@ -457,7 +494,7 @@ export async function checkEvidence(
     }
   }
   result.findings.push(...extra);
-  result.pass = result.findings.length === 0;
+  result.pass = passes(result);
   return result;
 }
 
@@ -635,6 +672,12 @@ export function renderEvidence(
   lines.push(
     `covers    ${['covered', 'failing', 'uncovered', 'untested'].map((s) => `${s} ${counts.get(s) ?? 0}`).join(', ')}`,
   );
+  if (result.problems?.length) {
+    const kinds = result.problems.map((p) => p.kind);
+    lines.push(
+      `problems  ${[...new Set(kinds)].map((k) => `${k} ${kinds.filter((x) => x === k).length}`).join(', ')}`,
+    );
+  }
   for (const f of result.findings) {
     const label = f.kind === 'profile' ? `profile ${f.profile}` : f.kind;
     lines.push(

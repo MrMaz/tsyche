@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Fix: `evidence` no longer prints `PASS` when it exits 1.** The first line and `pass` in
+  `--json` now agree with the exit code. A ledger that isn't valid, a failing command and a
+  missing or stale report are listed in a new field, `problems`. A passing result is
+  unchanged. `checkEvidence` also fails when the view it is given has failures.
+- **Breaking: `evidence` fails when the checker lacks a module the ledger requires**, as
+  `check` does. Before, it passed, with that module's subjects under `notChecked`.
+
 ## 0.1.0-alpha.4
 
 - **Breaking: renamed fields.** The old names are not read. A ledger that uses none of

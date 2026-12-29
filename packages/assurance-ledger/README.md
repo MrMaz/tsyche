@@ -579,9 +579,16 @@ Two checks this package adds:
   history.
 
 `--json` prints a result that validates against `schema/evidence-result.schema.json`:
-`{ pass, inputs: { head, runId, time, cases, profiles }, subjects: [...], findings: [...], notChecked? }`.
-Exit 0 passes, 1 has findings (or ledger problems, a failing command or a stale report), 2
-is a usage, load or internal error.
+`{ pass, inputs: { head, runId, time, cases, profiles }, subjects: [...], findings: [...], problems?, notChecked? }`.
+
+- `pass` is true exactly when the command exits 0: there are no findings and no problems.
+- `problems` lists what fails that isn't a finding, each with a `kind` and a `reason`. It is
+  left out when there are none.
+  - `ledger`: the ledger isn't valid, or requires a `module` the checker lacks. It may name
+    the `invariant` and the `record`.
+  - `command`: an `--exec` command failed.
+  - `report`: the `--report` file is missing or out of date.
+- Exit 0 passes, 1 fails, 2 is a usage, load or internal error.
 
 ```ts
 import {
@@ -603,6 +610,10 @@ const result = await checkEvidence(
   { modules, profiles: [] },
 );
 ```
+
+`checkEvidence` fails when the view has failures. The view doesn't hold what was wrong with
+the files themselves: pass `formFailures(ledger, issues)`, with the `issues` from
+`loadLedger`, as `problems` of kind `ledger`.
 
 ### Profiles
 

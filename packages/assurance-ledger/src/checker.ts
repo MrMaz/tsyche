@@ -164,17 +164,12 @@ export async function checkLedger(
   failures.push(...view.failures);
 
   // every module required at any position in the ledger
-  const moduleFailures: Failure[] = missingModules(view, registry).map(
-    (ref) => ({
-      module: ref,
-      reason: `the checker lacks required module ${ref}`,
-    }),
-  );
+  const missing = moduleFailures(view, registry);
 
   const result: CheckerResult = {
     pass: false,
     inputs,
-    failures: [...moduleFailures, ...dedupe(failures)],
+    failures: [...missing, ...dedupe(failures)],
     mirrors: await mirrors(view, registry, options.outsideState),
   };
   result.pass = result.failures.length === 0;
@@ -193,6 +188,19 @@ export function missingModules(
     const at = ref.indexOf('@');
     return !registry.get(ref.slice(0, at), ref.slice(at + 1));
   });
+}
+
+/**
+ * A failure for each of {@link missingModules}: what they would check is unchecked.
+ */
+export function moduleFailures(
+  view: LedgerView,
+  modules?: ModuleRegistry | Iterable<AssuranceModule>,
+): Failure[] {
+  return missingModules(view, modules).map((ref) => ({
+    module: ref,
+    reason: `the checker lacks required module ${ref}`,
+  }));
 }
 
 /**
