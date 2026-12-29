@@ -333,7 +333,7 @@ export function draftProposal(
 }
 
 /**
- * A proposal by an agent or service with a human's approval of it added: its
+ * A proposal by an agent or process with a human's approval of it added: its
  * sponsor. The approval carries the statement's digest, which makes the
  * statement `assisted` (core §5). Refuses where an approval would mean
  * nothing: a human's own proposal, or a note or objection.

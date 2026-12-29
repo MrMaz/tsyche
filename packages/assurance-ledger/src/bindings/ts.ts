@@ -60,7 +60,7 @@ function parts(
  * - Matching: same package or file, and either side has no symbol (the whole
  *   target), or one symbol path is a dotted prefix of the other
  *   (`#Pipeline` matches `#Pipeline.run`).
- * - No mirror support: a `ts:` source is always `not-checked`.
+ * - No mirror support: a `ts:` mirror is always `not-checked`.
  * - Changed paths (`brief --changed`): a TS/JS source file maps to
  *   `ts:<path>`; any file inside a package maps to `ts:<package dir>` (the
  *   nearest directory with a package.json, unless that is the root) and to

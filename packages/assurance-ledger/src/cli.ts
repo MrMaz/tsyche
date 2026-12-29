@@ -51,7 +51,22 @@ import {
   profileProblems,
   renderEvidence,
 } from './evidence';
-import { errorMessage, isObject } from './guards';
+import { readTree, writeExport } from './format-files';
+import {
+  FormatError,
+  type FormatModule,
+  formatProblem,
+  isFormat,
+  okfFormat,
+} from './formats';
+import { errorMessage, isObject, printable } from './guards';
+import {
+  type ImportProvenance,
+  type ImportState,
+  draftImport,
+  importStates,
+  similarSource,
+} from './importing';
 import { parseJsonDetailed } from './json';
 import {
   type LoadedLedger,
@@ -64,6 +79,8 @@ import {
 import {
   type AssuranceModule,
   ModuleRegistry,
+  bindingFor,
+  locatorScheme,
   requiredBindings,
 } from './modules';
 import { type LedgerView, readLedger } from './reader';
@@ -115,12 +132,19 @@ Usage:
   assurance-ledger append --draft <file> [--principal <human id>] [--ledger <dir>] [--config <file> | --no-config]
   assurance-ledger reject --id <ID> --statement <PROPOSAL>... --principal <human id> --reason <text>
                          [--title <text>] [--at <date-time>] [--ledger <dir>] [--config <file> | --no-config]
+  assurance-ledger export --format <id> --out <dir> [--ledger <dir|file>] [--config <file> | --no-config]
+  assurance-ledger import --format <id> --from <dir> [--name <name>] [--ledger <dir>]
+                         [--config <file> | --no-config] [--json]
+  assurance-ledger import --format <id> --from <dir> --select <ID>=<item> --by <principal> [--about <CLAIM>]
+                         [--consequence <1-4>] [--subject <loc>]... [--mirror] [--reason <text>] [--at <date-time>]
+                         [--name <name>] [--ledger <dir>] [--config <file> | --no-config]
 
 --ledger     a ledger directory (.assurance, or a directory containing one) or a
-             single-file ledger. Default: ./.assurance. new, accept, append and reject need a directory.
+             single-file ledger. Default: ./.assurance. new, accept, append, reject
+             and import need a directory.
 --config     config.json (data: { builtins?: boolean, evidence?: { resolveSubjects?: boolean } })
              or an ES module exporting { modules?: [...], profiles?: [...], builtins?: boolean,
-             evidence?: {...} }. Default: config.json, else config.mjs, in the ledger directory
+             formats?: [...], evidence?: {...} }. Default: config.json, else config.mjs, in the ledger directory
              or next to a single-file ledger. A .mjs config is code from the repository: a
              change under review can alter it; prefer config.json when it is enough.
 --no-config  don't load any config; a ledger that requires modules then fails with a
@@ -151,13 +175,25 @@ Usage:
 --changed    brief: use the files changed in the working tree, and since --base <rev> if given.
 --allow-missing-modules  brief: build it although a required module isn't registered.
 --group-by   group the report's claims by a dot path into the claim's content, or id:<regex>.
---format     report: md (default) or json.
---json       check, brief, evidence: print the result as JSON.
---by         the statement's author; must be on the roster.
---about      the claim concerned; required with --stance opposes.
+--format     report: md (default) or json. export, import: a format's id: okf (built in), or
+             one the config registers.
+--out        export: the directory to write to. Only files an earlier export wrote are replaced.
+--from       import: the directory to read, such as an OKF bundle's root.
+--name       import: what to call that directory in the ledger. It must stay the same from one
+             import to the next, so leave out revisions. Default: its path in the
+             repository. Required for a directory outside it.
+--select     import: draft a proposal <ID> from this item. Without it, import lists the items
+             and says which are new, unchanged, changed or missing since they were imported.
+--consequence  import: the claim's consequence, 1 (minor) to 4 (severe); else you write it in the draft.
+--subject    import: what the claim constrains; repeatable; else you write it in the draft.
+--mirror     import: also make the item the claim's mirror, a copy that should keep saying the same.
+--json       check, brief, evidence, import (listing): print the result as JSON.
+--by         the statement's author, for import too; must be on the roster.
+--about      the claim concerned; required with --stance opposes. import: for a document that
+             was renamed; else it is the claim the document became.
 --draft      accept, append: the draft file to add.
 --principal  accept, reject: the human on the roster who accepts the decision.
-             append: the human who sponsors an agent's or service's proposal (required for one).
+             append: the human who sponsors an agent's or process's proposal (required for one).
 --statement  reject: an open proposal to decline; repeatable. One decision declines them all.
 
 Drafts are written to <ledger dir>/drafts/, which the loader ignores. accept and append
@@ -165,7 +201,7 @@ never edit existing records: they validate the draft, append it as the next numb
 file in ledger/ and delete the draft. reject adds its decision directly, with no draft.
 
 Exit codes: 0 pass, 1 the ledger or the evidence fails (check, evidence), has problems
-(brief, head, report), or a record is refused (new, accept, append, reject); 2 usage,
+(brief, head, report), or a record or file is refused (new, accept, append, reject, export, import); 2 usage,
 load, configuration or internal error.`;
 
 /**
@@ -215,6 +251,12 @@ const VALUE_FLAGS = new Set([
   'exec',
   'report',
   'change-rev',
+  'out',
+  'from',
+  'name',
+  'select',
+  'consequence',
+  'subject',
 ]);
 const BOOL_FLAGS = new Set([
   'json',
@@ -223,6 +265,7 @@ const BOOL_FLAGS = new Set([
   'allow-missing-modules',
   'changed',
   'update',
+  'mirror',
 ]);
 const ALLOWED: Record<string, string[]> = {
   check: [
@@ -315,6 +358,25 @@ const ALLOWED: Record<string, string[]> = {
     'statement',
     'principal',
     'reason',
+    'config',
+    'no-config',
+    'help',
+  ],
+  export: ['ledger', 'format', 'out', 'config', 'no-config', 'help'],
+  import: [
+    'ledger',
+    'format',
+    'from',
+    'name',
+    'select',
+    'by',
+    'at',
+    'about',
+    'reason',
+    'consequence',
+    'subject',
+    'mirror',
+    'json',
     'config',
     'no-config',
     'help',
@@ -446,10 +508,14 @@ function configIn(dir: string): string {
  * The repository-relative path of a file or directory inside `top`.
  */
 function repoRelative(top: string, path: string): string | undefined {
-  const realTop = realpathSync(top);
+  // native: with the letter case the disk has, not the one typed
+  const realTop = realpathSync.native(top);
   const real = existsSync(path)
-    ? realpathSync(path)
-    : join(realpathSync(dirname(path)), path.slice(dirname(path).length + 1));
+    ? realpathSync.native(path)
+    : join(
+        realpathSync.native(dirname(path)),
+        path.slice(dirname(path).length + 1),
+      );
   const rel = relative(realTop, real);
   if (rel.startsWith('..') || resolve(realTop, rel) !== real) return undefined;
   return rel.split(sep).join('/') || '.';
@@ -557,6 +623,10 @@ interface EvidenceConfig {
 interface LoadedConfig {
   registry: ModuleRegistry;
   profiles: EvidenceProfile[];
+  /**
+   * Formats besides the built-in ones.
+   */
+  formats: FormatModule[];
   evidence: EvidenceConfig;
 }
 
@@ -606,16 +676,34 @@ function validProfiles(list: unknown, from: string): EvidenceProfile[] {
 /**
  *
  */
+function validFormats(list: unknown, from: string): FormatModule[] {
+  if (!Array.isArray(list))
+    throw new SetupError(`${from}: formats must be an array`);
+  return list.map((f: unknown, i) => {
+    if (isFormat(f)) return f;
+    throw new SetupError(`${from}: formats[${i}]${formatProblem(f)}`);
+  });
+}
+
+const NO_CONFIG = (): LoadedConfig => ({
+  registry: new ModuleRegistry(),
+  profiles: [],
+  formats: [],
+  evidence: {},
+});
+
+/**
+ *
+ */
 async function loadConfig(args: Args, loc: Location): Promise<LoadedConfig> {
   const given = one(args, 'config');
   if (given && args.bools.has('no-config'))
     throw new UsageError('give --config or --no-config, not both');
-  if (args.bools.has('no-config'))
-    return { registry: new ModuleRegistry(), profiles: [], evidence: {} };
+  if (args.bools.has('no-config')) return NO_CONFIG();
   const configPath = given ? resolve(given) : loc.configPath;
   if (!existsSync(configPath)) {
     if (given) throw new UsageError(`config not found: ${configPath}`);
-    return { registry: new ModuleRegistry(), profiles: [], evidence: {} };
+    return NO_CONFIG();
   }
   const root = loc.top ?? process.cwd();
   if (configPath.endsWith('.json')) {
@@ -624,7 +712,7 @@ async function loadConfig(args: Args, loc: Location): Promise<LoadedConfig> {
     if (!isObject(config))
       throw new SetupError(`${configPath}: must be a JSON object`);
     for (const k of Object.keys(config)) {
-      if (k === 'modules' || k === 'profiles')
+      if (k === 'modules' || k === 'profiles' || k === 'formats')
         throw new SetupError(
           `${configPath}: ${k} need code; use config.mjs for them`,
         );
@@ -640,6 +728,7 @@ async function loadConfig(args: Args, loc: Location): Promise<LoadedConfig> {
         config.builtins === true ? builtinModules({ root }) : [],
       ),
       profiles: [],
+      formats: [],
       evidence: evidenceConfig(config.evidence, configPath),
     };
   }
@@ -648,7 +737,7 @@ async function loadConfig(args: Args, loc: Location): Promise<LoadedConfig> {
   const config = 'default' in ns ? ns.default : ns;
   if (!isObject(config))
     throw new SetupError(
-      `${configPath}: must export an object with modules, profiles, builtins or evidence`,
+      `${configPath}: must export an object with modules, profiles, formats, builtins or evidence`,
     );
   if (config.builtins !== undefined && typeof config.builtins !== 'boolean')
     throw new SetupError(`${configPath}: builtins must be true or false`);
@@ -666,6 +755,10 @@ async function loadConfig(args: Args, loc: Location): Promise<LoadedConfig> {
       ...modules,
     ]),
     profiles,
+    formats:
+      config.formats === undefined
+        ? []
+        : validFormats(config.formats, configPath),
     evidence: evidenceConfig(config.evidence, configPath),
   };
 }
@@ -833,7 +926,7 @@ function renderBrief(b: Brief): string {
         ? `  first settled by ${firstDecision} ${typeof firstDecisionAt === 'string' ? firstDecisionAt : ''}`.trimEnd()
         : '';
     out.push(
-      `  ${c.claim}  [${c.decision} ${c.decisionAt}]${firstNote}${c.withdrawn ? '  WITHDRAWN' : ''}${c.mirror ? `  mirror: ${c.mirror}` : ''}`,
+      `  ${c.claim}  [${c.decision} ${c.decisionAt}]${firstNote}${c.withdrawn ? '  WITHDRAWN' : ''}${c.mirrorStatus ? `  mirror: ${c.mirrorStatus}` : ''}`,
     );
     if (c.content) out.push(`    ${c.content.text}`);
     for (const o of c.open ?? [])
@@ -1383,16 +1476,19 @@ async function draftsView(
 }
 
 /**
- *
+ * The drafts that can be read, with their file names.
  */
-function readDrafts(dir: string): unknown[] {
+function draftFiles(dir: string): { name: string; draft: unknown }[] {
   const drafts = join(dir, 'drafts');
   if (!existsSync(drafts)) return [];
-  const out: unknown[] = [];
+  const out: { name: string; draft: unknown }[] = [];
   for (const name of readdirSync(drafts).sort()) {
     if (!name.endsWith('.json')) continue;
     try {
-      out.push(JSON.parse(readFileSync(join(drafts, name), 'utf8')));
+      const draft: unknown = JSON.parse(
+        readFileSync(join(drafts, name), 'utf8'),
+      );
+      out.push({ name, draft });
     } catch {
       // an unreadable draft can't be a duplicate
     }
@@ -1417,7 +1513,7 @@ function writeDraft(dir: string, record: { id: string }): number {
   process.stdout.write(`wrote ${shown}\n`);
   if (todo.length)
     process.stdout.write(
-      `edit ${todo.join(', ')} (marked ${PLACEHOLDER}) before accepting it\n`,
+      `edit ${todo.join(', ')} (marked ${PLACEHOLDER}) before adding it\n`,
     );
   return 0;
 }
@@ -1553,7 +1649,7 @@ async function newFinding(args: Args): Promise<number> {
         ...(about !== undefined ? { about } : {}),
         ...(fingerprint !== undefined ? { fingerprint } : {}),
       },
-      readDrafts(dir),
+      draftFiles(dir).map((f) => f.draft),
     );
   } catch (e) {
     if (e instanceof DuplicateFindingError) {
@@ -1836,6 +1932,272 @@ async function rejectCommand(args: Args): Promise<number> {
 }
 
 /**
+ * The format --format names: one the config registers, else a built-in one.
+ */
+function formatNamed(args: Args, registered: FormatModule[]): FormatModule {
+  const id = required(args, 'format');
+  const all = [...registered, okfFormat];
+  const format = all.find((f) => f.id === id);
+  if (format) return format;
+  throw new UsageError(
+    `--format ${id} is not a format this ledger has (${[...new Set(all.map((f) => f.id))].join(', ')})`,
+  );
+}
+
+/**
+ * Run a format's or its files' code, with what it refuses as a refusal.
+ */
+function converting<T>(fn: () => T): T {
+  try {
+    return fn();
+  } catch (e) {
+    if (e instanceof FormatError) throw new RefusedError(e.message);
+    throw e;
+  }
+}
+
+/**
+ * export: write the ledger in another format. A ledger with problems isn't exported.
+ */
+async function exportCommand(args: Args): Promise<number> {
+  const out = resolve(required(args, 'out'));
+  const loc = ledgerLocation(args);
+  const { registry, formats } = await loadConfig(args, loc);
+  const format = formatNamed(args, formats);
+  if (!format.export)
+    throw new UsageError(`format ${format.id} can't be exported to`);
+  const toFiles = format.export.bind(format);
+  if (existsSync(out) && !statSync(out).isDirectory())
+    throw new UsageError(`--out ${out} is not a directory`);
+  const loaded = load(loc.path);
+  const view = await readLedger(loaded.ledger, { modules: registry });
+  const problems = ledgerProblems(loaded, view);
+  if (problems.length)
+    refuseWith('the ledger has problems; fix them before exporting', problems);
+  const changed = converting(() =>
+    writeExport(
+      out,
+      { format: format.id, namespace: view.namespace },
+      (previous) => toFiles(view, previous),
+      loc.dir && join(loc.dir, 'ledger'),
+    ),
+  );
+  process.stdout.write(
+    `exported ${count(view.claims.size, 'claim')} as ${format.id} ${format.version} to ${relative(process.cwd(), out) || '.'}: ${changed.length ? `${count(changed.length, 'file')} changed` : 'nothing changed'}\n`,
+  );
+  return 0;
+}
+
+const count = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
+
+/**
+ * One line of the import listing.
+ */
+function stateLine(s: ImportState): string {
+  const title = s.title ? ` (${s.title})` : '';
+  const claim = s.claim ? `, claim ${s.claim}` : '';
+  const imported = s.statement ? `  imported as ${s.statement}${claim}` : '';
+  const same = s.sameText ? '; its sentence is still the same' : '';
+  const retired = s.retired ? '; retired there' : '';
+  return printable(
+    `${s.status.padEnd(14)}  ${s.key}${title}${imported}${same}${retired}`,
+  );
+}
+
+/**
+ * --consequence as a number. The schema says which numbers are allowed; this only refuses what isn't one.
+ */
+function consequenceFlag(args: Args): number | undefined {
+  const given = one(args, 'consequence');
+  if (given === undefined) return undefined;
+  if (!/^[1-4]$/.test(given))
+    throw new UsageError(`--consequence must be 1, 2, 3 or 4, not ${given}`);
+  return Number(given);
+}
+
+/**
+ * The file of the draft already made from an item, if there is one: finish or delete it before drafting another.
+ */
+function draftedFrom(
+  dir: string,
+  source: string,
+  key: string,
+): string | undefined {
+  return draftFiles(dir).find(
+    ({ draft }) =>
+      isObject(draft) &&
+      isObject(draft.origin) &&
+      draft.origin.source === source &&
+      draft.origin.key === key,
+  )?.name;
+}
+
+/**
+ * What the ledger calls an outside directory: --name, else its path in the
+ * repository, which is the same on every machine.
+ */
+function sourceName(args: Args, loc: Location, from: string): string {
+  if (args.flags.has('name')) return required(args, 'name').normalize('NFC');
+  const path = loc.top && repoRelative(loc.top, from);
+  if (path && path !== '.') return path.normalize('NFC');
+  throw new UsageError(
+    `--name is required for ${from}, which is ${path ? 'the repository itself' : "not inside the ledger's repository"}: give it a name, and use the same one each time`,
+  );
+}
+
+/**
+ * How an import is made, for its record.
+ */
+function provenanceOf(format: FormatModule, file: string): ImportProvenance {
+  let blob: string | undefined;
+  try {
+    blob = execFileSync('git', ['hash-object', '--', file], {
+      cwd: dirname(file),
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+      .toString('utf8')
+      .trim();
+  } catch {
+    // no git: the record does without
+  }
+  return {
+    format: `${format.id}@${format.version}`,
+    ...(format.digestVersion !== undefined
+      ? { digestVersion: format.digestVersion }
+      : {}),
+    ...(blob ? { blob } : {}),
+  };
+}
+
+/**
+ * import: list what an outside tree holds, or draft a proposal from one item of it. It never writes to the ledger.
+ */
+async function importCommand(args: Args): Promise<number> {
+  const { loc, dir } = ledgerDir(args);
+  const from = resolve(required(args, 'from'));
+  if (!existsSync(from) || !statSync(from).isDirectory())
+    throw new UsageError(`--from ${from} is not a directory`);
+  const selected = one(args, 'select');
+  if (selected === undefined) {
+    for (const f of ['by', 'at', 'about', 'reason', 'consequence', 'subject'])
+      if (args.flags.has(f)) throw new UsageError(`--${f} needs --select`);
+    if (args.bools.has('mirror'))
+      throw new UsageError('--mirror needs --select');
+  }
+  const { formats, registry } = await loadConfig(args, loc);
+  const format = formatNamed(args, formats);
+  if (!format.import)
+    throw new UsageError(`format ${format.id} can't be imported from`);
+  const source = `${format.id}:${sourceName(args, loc, from)}`;
+  if (printable(source) !== source)
+    throw new UsageError(
+      `--name: ${printable(source)} has characters that can't be seen; give another name`,
+    );
+  const tree = readTree(from, format.accepts?.bind(format));
+  const toItems = format.import.bind(format);
+  const read = converting(() => toItems(tree.files));
+  const hidden = read.items.filter((i) => printable(i.key) !== i.key);
+  const items = read.items.filter((i) => !hidden.includes(i));
+  const problems = [
+    ...tree.problems,
+    ...read.problems,
+    ...hidden.map((i) => ({
+      path: i.path,
+      reason: "its name has characters that can't be seen",
+    })),
+  ];
+  for (const p of problems)
+    process.stderr.write(
+      `warning: ${printable(`${p.path}: ${p.reason}`)}; skipped\n`,
+    );
+  const { view } = await draftsView(dir);
+  const similar = similarSource(view, source);
+  if (similar) {
+    const what = `nothing was imported from ${source}, but ${printable(similar)} was; if it is the same place, use the same --from or --name`;
+    // a name given on purpose is taken at its word
+    if (selected !== undefined && !args.flags.has('name'))
+      throw new RefusedError(`${what}; if it isn't, give it a --name`);
+    process.stderr.write(`warning: ${what}\n`);
+  }
+
+  if (selected === undefined) {
+    const states = importStates(view, source, items, format.digestVersion);
+    process.stdout.write(
+      args.bools.has('json')
+        ? `${JSON.stringify({ source, items: states, problems }, null, 2)}\n`
+        : `${source}: ${count(states.length, 'item')}\n${states.map((s) => `  ${stateLine(s)}\n`).join('')}`,
+    );
+    return 0;
+  }
+
+  if (args.bools.has('json'))
+    throw new UsageError('--json is for the listing; leave out --select');
+  const eq = selected.indexOf('=');
+  if (eq <= 0 || eq === selected.length - 1)
+    throw new UsageError(`--select takes <ID>=<item>, not ${selected}`);
+  const key = selected.slice(eq + 1).normalize('NFC');
+  const by = required(args, 'by');
+  const about = one(args, 'about');
+  const consequence = consequenceFlag(args);
+  const subjects = args.flags.get('subject');
+  const reason = one(args, 'reason');
+  const at = draftTime(args);
+  const item = items.find((i) => i.key === key);
+  if (!item)
+    throw new RefusedError(
+      `${printable(source)} has no item ${printable(key)}; run import without --select to list them`,
+    );
+  const drafted = draftedFrom(dir, source, key);
+  if (drafted)
+    throw new RefusedError(
+      `${printable(key)} is already drafted in ${drafted}; finish that draft, or delete it first`,
+    );
+  let mirror: string | undefined;
+  if (args.bools.has('mirror')) {
+    if (!format.mirrorLocator)
+      throw new UsageError(`--mirror: format ${format.id} has no mirrors`);
+    const path = loc.top && repoRelative(loc.top, join(from, item.path));
+    if (!path)
+      throw new UsageError(
+        '--mirror needs --from to be inside the git repository of the ledger',
+      );
+    mirror = format.mirrorLocator(path);
+    if (mirror === undefined)
+      throw new RefusedError(
+        `--mirror: ${printable(path)} can't be a mirror; rename the file first`,
+      );
+  }
+  const draft = authoring(() =>
+    draftImport(view, {
+      id: selected.slice(0, eq),
+      at,
+      by,
+      source,
+      item,
+      provenance: provenanceOf(format, join(from, item.path)),
+      ...(about !== undefined ? { about } : {}),
+      ...(reason !== undefined ? { reason } : {}),
+      ...(consequence !== undefined ? { consequence } : {}),
+      ...(subjects ? { subjects } : {}),
+      ...(mirror !== undefined ? { mirror } : {}),
+    }),
+  );
+  const written = writeDraft(dir, draft);
+  if (item.text && item.text.length > 500)
+    process.stdout.write(
+      `note: its text is ${item.text.length} characters long, and a claim is one sentence; shorten it in the draft\n`,
+    );
+  if (
+    mirror !== undefined &&
+    !bindingFor(requiredBindings(view.modules, registry), locatorScheme(mirror))
+  )
+    process.stdout.write(
+      `note: no module this ledger requires reads ${locatorScheme(mirror)}: mirrors, so this one will be not-checked\n`,
+    );
+  return written;
+}
+
+/**
  *
  */
 async function main(argv: string[]): Promise<number> {
@@ -1859,6 +2221,8 @@ async function main(argv: string[]): Promise<number> {
   if (args.command === 'accept') return acceptCommand(args);
   if (args.command === 'append') return appendCommand(args);
   if (args.command === 'reject') return rejectCommand(args);
+  if (args.command === 'export') return exportCommand(args);
+  if (args.command === 'import') return importCommand(args);
   throw new UsageError(`unknown command ${args.command}`);
 }
 
@@ -1872,7 +2236,12 @@ main(process.argv.slice(2)).then(
     else if (e instanceof SetupError)
       process.stderr.write(`error: ${e.message}\n`);
     else if (e instanceof RefusedError) {
-      process.stderr.write(`refused: ${e.message}\n`);
+      process.stderr.write(
+        `refused: ${e.message
+          .split('\n')
+          .map((l) => printable(l))
+          .join('\n')}\n`,
+      );
       process.exitCode = 1;
       return;
     } else

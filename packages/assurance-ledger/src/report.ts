@@ -46,8 +46,8 @@ export interface ReportClaim {
   consequence?: number;
   subjects?: string[];
   dependsOn?: string[];
-  source?: string;
-  mirror?: MirrorStatus;
+  mirror?: string;
+  mirrorStatus?: MirrorStatus;
   /**
    * With a run: the cases that cover the claim (skipped cases give none).
    */
@@ -298,10 +298,10 @@ export async function buildReport(
       item.consequence = k.consequence;
       if (k.subjects?.length) item.subjects = [...k.subjects];
       if (k.dependsOn?.length) item.dependsOn = [...k.dependsOn];
-      if (k.source) {
-        item.source = k.source;
+      if (k.mirror) {
+        item.mirror = k.mirror;
         if (options.outsideState)
-          item.mirror = await mirrorStatus(
+          item.mirrorStatus = await mirrorStatus(
             view,
             registry,
             k,
@@ -468,9 +468,9 @@ export function renderReportMarkdown(
     if (c.subjects)
       lines.push(`- subjects: ${c.subjects.map(code).join(', ')}`);
     if (c.dependsOn) lines.push(`- dependsOn: ${c.dependsOn.join(', ')}`);
-    if (c.source)
+    if (c.mirror)
       lines.push(
-        `- source: ${code(c.source)}${c.mirror ? ` · mirror: ${c.mirror}` : ''}`,
+        `- mirror: ${code(c.mirror)}${c.mirrorStatus ? ` · status: ${c.mirrorStatus}` : ''}`,
       );
     lines.push(...coverLines(c.covers));
     if (c.text !== undefined) lines.push('', ...quote(c.text));

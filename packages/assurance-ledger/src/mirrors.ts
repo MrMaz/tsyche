@@ -18,18 +18,18 @@ export async function mirrorStatus(
   content: ClaimContent,
   outsideState?: string,
 ): Promise<MirrorStatus> {
-  const source = content.source;
-  if (!source || outsideState === undefined || outsideState === '')
+  const locator = content.mirror;
+  if (!locator || outsideState === undefined || outsideState === '')
     return 'not-checked';
   // the first required binding for the scheme that can read and compare mirrors (matching uses the first in order)
-  const scheme = locatorScheme(source);
+  const scheme = locatorScheme(locator);
   const binding = requiredBindings(view.modules, registry).find(
     (b) => b.schemes.includes(scheme) && b.readMirror && b.compare,
   );
   if (!binding?.readMirror || !binding.compare) return 'not-checked';
   let text: string | null | undefined;
   try {
-    text = await binding.readMirror(source, outsideState);
+    text = await binding.readMirror(locator, outsideState);
   } catch {
     return 'not-checked';
   }
@@ -43,7 +43,7 @@ export async function mirrorStatus(
 }
 
 /**
- * Mirror status of every settled claim with a `source`, in claim order.
+ * Mirror status of every settled claim with a `mirror`, in claim order.
  */
 export async function mirrors(
   view: LedgerView,
@@ -52,7 +52,7 @@ export async function mirrors(
 ): Promise<MirrorReport[]> {
   const out: MirrorReport[] = [];
   for (const c of view.claims.values()) {
-    if (c.withdrawn || !c.content?.source) continue;
+    if (c.withdrawn || !c.content?.mirror) continue;
     out.push({
       claim: c.id,
       status: await mirrorStatus(view, registry, c.content, outsideState),

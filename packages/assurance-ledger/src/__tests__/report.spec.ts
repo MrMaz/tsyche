@@ -57,8 +57,8 @@ describe('buildReport', () => {
       subjects: ['ts:pkg#A'],
     });
     expect(r.claims[0].covers).toBeUndefined();
-    expect(r.claims[4]).toMatchObject({ source: 'src:doc/C-5' });
-    expect(r.claims[4].mirror).toBeUndefined();
+    expect(r.claims[4]).toMatchObject({ mirror: 'src:doc/C-5' });
+    expect(r.claims[4].mirrorStatus).toBeUndefined();
   });
 
   it('groups claims by a dot path into the content, claims without a value last', async () => {
@@ -93,12 +93,14 @@ describe('buildReport', () => {
       modules: MODULES,
       outsideState: JSON.stringify({ 'src:doc/C-5': 'Five is   mirrored.' }),
     });
-    expect(r.claims.find((c) => c.id === 'C-5')?.mirror).toBe('matches');
+    expect(r.claims.find((c) => c.id === 'C-5')?.mirrorStatus).toBe('matches');
     const drifted = await buildReport(await view(), {
       modules: MODULES,
       outsideState: JSON.stringify({ 'src:doc/C-5': 'Six.' }),
     });
-    expect(drifted.claims.find((c) => c.id === 'C-5')?.mirror).toBe('drifted');
+    expect(drifted.claims.find((c) => c.id === 'C-5')?.mirrorStatus).toBe(
+      'drifted',
+    );
   });
 
   it('lists open proposals with labels, declined proposals with the decision and reason, and notes and objections', async () => {

@@ -18,10 +18,11 @@ import {
 import { git, removeScratch, scratch } from './helpers';
 
 describe('provisional bindings do not squat the real ids (review 8)', () => {
-  it('are registered as files-provisional@0.1 and ts-provisional@0.1', () => {
+  it('are registered under provisional ids', () => {
     expect(builtinModules().map((m) => `${m.id}@${m.version}`)).toEqual([
       'files-provisional@0.1',
       'ts-provisional@0.1',
+      'okf-provisional@0.1',
     ]);
   });
 });

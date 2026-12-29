@@ -12,12 +12,18 @@ export type SchemaResult<T = unknown> =
   | { valid: false; errors: string[] };
 
 /**
- *
+ * Each schema error as one line, naming the values allowed or the member that isn't.
  */
 function format(errors: ErrorObject[] | null | undefined): string[] {
   return (errors ?? []).map((e) => {
     const allowed: unknown = e.params?.allowedValues;
-    return `${e.instancePath || '/'} ${e.message ?? 'is invalid'}${Array.isArray(allowed) ? ` (${allowed.join(', ')})` : ''}`;
+    const extra: unknown = e.params?.additionalProperty;
+    const detail = Array.isArray(allowed)
+      ? ` (${allowed.join(', ')})`
+      : typeof extra === 'string'
+        ? ` (found ${JSON.stringify(extra)})`
+        : '';
+    return `${e.instancePath || '/'} ${e.message ?? 'is invalid'}${detail}`;
   });
 }
 

@@ -68,6 +68,42 @@ const c1 = decision({
   settles: [{ claim: 'c1', content: content('One.') }],
 });
 
+describe('names replaced to match OKF', () => {
+  // a record as parsed from JSON, with one member the types no longer allow
+  const withMember = (record: LedgerRecord, member: object): LedgerRecord =>
+    Object.assign(structuredClone(record), member);
+
+  it('refuses a claim with `source`', async () => {
+    const old = { ...content('One.'), source: 'src:doc/one' };
+    const d = decision({ id: 'd1', settles: [{ claim: 'c1', content: old }] });
+    expectFailure(await run(ledger(genesis(), d)), 1, /source/, 'd1');
+  });
+
+  it('accepts a claim with `mirror`', async () => {
+    const now = { ...content('One.'), mirror: 'src:doc/one' };
+    const d = decision({ id: 'd1', settles: [{ claim: 'c1', content: now }] });
+    const r = await run(ledger(genesis(), d));
+    expectPass(r);
+    expect(r.mirrors).toEqual([{ claim: 'c1', status: 'not-checked' }]);
+  });
+
+  it('refuses a principal of kind `service`', async () => {
+    const add: object = { id: 'old-ci', kind: 'service' };
+    const d = withMember(decision({ id: 'd1' }), {
+      sets: { roster: { add: [add] } },
+    });
+    expectFailure(await run(ledger(genesis(), d)), 1, /kind/, 'd1');
+  });
+
+  it('refuses a statement with `until`', async () => {
+    const s = withMember(
+      statement({ id: 's1', by: 'alice', stance: 'notes', content: 'Hm.' }),
+      { until: '2027-01-01' },
+    );
+    expectFailure(await run(ledger(genesis(), s)), 1, /until/, 's1');
+  });
+});
+
 describe('the example ledger', () => {
   it('passes, with the heads from its $comment', async () => {
     const l = exampleLedger();
@@ -765,7 +801,7 @@ describe('only humans accept (invariant 2)', () => {
         ledger(genesis(), decision({ id: 'd1', settles: c1.settles }, 'ci')),
       ),
       2,
-      /acceptor ci is a service/,
+      /acceptor ci is a process/,
       'd1',
     );
   });

@@ -17,30 +17,30 @@ import {
   testBinding,
 } from './helpers';
 
-const withSource = (
+const withMirror = (
   id: string,
   claim: string,
   text: string,
-  source: string,
+  mirror: string,
   subjects = ['src:app'],
 ) =>
   decision({
     id,
-    settles: [{ claim, content: content(text, subjects, { source }) }],
+    settles: [{ claim, content: content(text, subjects, { mirror }) }],
   });
 
 describe('mirrors (core §5)', () => {
   const l = ledger(
     genesis(),
-    withSource('d1', 'm1', 'Same text.', 'src:mirror/one'),
-    withSource('d2', 'm2', 'Original.', 'src:mirror/two'),
-    withSource('d3', 'm3', 'Gone.', 'src:mirror/three'),
-    withSource('d4', 'm4', 'Other scheme.', 'doc:readme#x'),
+    withMirror('d1', 'm1', 'Same text.', 'src:mirror/one'),
+    withMirror('d2', 'm2', 'Original.', 'src:mirror/two'),
+    withMirror('d3', 'm3', 'Gone.', 'src:mirror/three'),
+    withMirror('d4', 'm4', 'Other scheme.', 'doc:readme#x'),
     decision({
       id: 'd5',
-      settles: [{ claim: 'plain', content: content('No source.') }],
+      settles: [{ claim: 'plain', content: content('No mirror.') }],
     }),
-    withSource('d6', 'w1', 'Withdrawn.', 'src:mirror/w'),
+    withMirror('d6', 'w1', 'Withdrawn.', 'src:mirror/w'),
     decision({
       id: 'd7',
       settles: [
@@ -54,7 +54,7 @@ describe('mirrors (core §5)', () => {
     'src:mirror/w': 'Withdrawn.',
   });
 
-  it('reports matches, drifted, missing and not-checked for every settled claim with a source', async () => {
+  it('reports matches, drifted, missing and not-checked for every settled claim with a mirror', async () => {
     const r = await check(l, { modules: MODULES, outsideState: outside });
     expect(r.pass).toBe(true);
     expect(r.mirrors).toEqual([
@@ -118,7 +118,7 @@ describe('mirrors (core §5)', () => {
     });
     const l2 = ledger(
       g,
-      withSource('d1', 'm1', 'Same text.', 'src:mirror/one'),
+      withMirror('d1', 'm1', 'Same text.', 'src:mirror/one'),
     );
     const r = await check(l2, {
       modules: [matchOnly, testBinding()],
@@ -273,7 +273,7 @@ describe('the brief (core §5)', () => {
         {
           claim: 'c1',
           content: content('One.', ['src:app/one'], {
-            source: 'src:mirror/one',
+            mirror: 'src:mirror/one',
           }),
         },
         { claim: 'c2', content: content('Two.', ['src:app/two']) },
@@ -372,16 +372,16 @@ describe('the brief (core §5)', () => {
         claim: c.claim,
         decision: c.decision,
         withdrawn: c.withdrawn,
-        mirror: c.mirror,
+        mirrorStatus: c.mirrorStatus,
       })),
     ).toEqual([
       {
         claim: 'c1',
         decision: 'd1',
         withdrawn: undefined,
-        mirror: 'not-checked',
+        mirrorStatus: 'not-checked',
       },
-      { claim: 'c2', decision: 'd2', withdrawn: true, mirror: undefined },
+      { claim: 'c2', decision: 'd2', withdrawn: true, mirrorStatus: undefined },
     ]);
     expect(b.claims[1].content).toBeUndefined();
     expect(
@@ -411,12 +411,12 @@ describe('the brief (core §5)', () => {
       modules: MODULES,
       outsideState: JSON.stringify({ 'src:mirror/one': 'One.' }),
     });
-    expect(b.claims[0].mirror).toBe('matches');
+    expect(b.claims[0].mirrorStatus).toBe('matches');
     const drifted = await brief(l, ['src:app/one'], {
       modules: [testBinding()],
       outsideState: JSON.stringify({ 'src:mirror/one': 'Uno.' }),
     });
-    expect(drifted.claims[0].mirror).toBe('drifted');
+    expect(drifted.claims[0].mirrorStatus).toBe('drifted');
   });
 
   it('is empty for locators nothing matches', async () => {

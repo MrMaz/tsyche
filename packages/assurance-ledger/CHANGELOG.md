@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.1.0-alpha.4
+
+- **Breaking: renamed fields.** The old names are not read. A ledger that uses none of
+  them needs no change. One that does can't be renamed in place, since that changes its
+  records' digests: stay on 0.1.0-alpha.3, or start a new ledger.
+  - The principal kind `service` is now `process`, the word Open Knowledge Format (OKF)
+    uses.
+  - A claim's `source` is now `mirror`, which this package already called it. It names
+    where a copy of the claim's text is kept; OKF's `sources` means nearly the opposite,
+    what a document was made from.
+  - In the JSON of `brief` and `report`, the mirror's status is now `mirrorStatus`. In
+    `report`, `mirror` now holds the locator that `source` did.
+- **Breaking:** a statement's `until` is removed from the core. Expiry belongs to the
+  evidence module's fields.
+- **`export`.** Writes the ledger in another format. `--format okf` writes an OKF v0.3
+  bundle, one document per claim. It never overwrites a file it didn't write.
+- **`import`.** Lists the documents of an OKF bundle, and says which changed since they
+  were imported. With `--select` it drafts a proposal from one, or with `--about` a
+  change to a claim whose document was renamed. It never adds to the ledger. Each draft
+  records how it was made in `ext.assurance.import`. A document last imported under another
+  digest definition lists as `not-comparable`, not as changed.
+- **Formats.** `config.mjs` can register more formats with `formats`.
+- **`okf-provisional@0.1`.** A binding for `okf:` locators, whose mirror is an OKF
+  document's `description`. `builtins: true` registers it.
+- **Fix.** The package includes the licenses of the code bundled in it.
+- A schema failure for a member that isn't allowed now names it.
+- **Docs.** How the ledger's terms compare with OKF's.
+
 ## 0.1.0-alpha.3
 
 - **Breaking: agents' proposals need a sponsor.** `append` refuses a proposal by an agent

@@ -61,7 +61,7 @@ export const BOT: Principal = {
   kind: 'agent',
   identity: { scheme: 'key', value: 'bot-key' },
 };
-export const CI: Principal = { id: 'ci', kind: 'service' };
+export const CI: Principal = { id: 'ci', kind: 'process' };
 
 /**
  * The `at` the helpers give a record that doesn't name one.
@@ -113,7 +113,7 @@ export function content(
 }
 
 /**
- * Genesis: adds alice, bob (humans), bot (agent), ci (service); requires the test binding.
+ * Genesis: adds alice, bob (humans), bot (agent), ci (process); requires the test binding.
  */
 export function genesis(extra: Partial<Unaccepted> = {}): DecisionRecord {
   return decision({
@@ -266,7 +266,7 @@ export function git(dir: string, ...args: string[]): string {
 
 /**
  * A ledger for evidence, report and authoring tests:
- * claims C-1 (INV), C-2 (SEC), C-3 (FEAT, not enforced), C-5 (with a source),
+ * claims C-1 (INV), C-2 (SEC), C-3 (FEAT, not enforced), C-5 (with a mirror),
  * C-4 (withdrawn in d2) and C-6 (accepted from P-4 in d2); open proposals P-1
  * (labelled observed) and P-2; P-3 declined in d2; a note N-1 with a
  * fingerprint, and an objection O-1 by bob.
@@ -300,7 +300,7 @@ export function evidenceLedger(): Ledger {
         {
           claim: 'C-5',
           content: content('Five is mirrored.', ['ts:pkg#E'], {
-            source: 'src:doc/C-5',
+            mirror: 'src:doc/C-5',
           }),
         },
       ],

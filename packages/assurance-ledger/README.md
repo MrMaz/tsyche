@@ -28,7 +28,9 @@ This package:
 - checks tests against claims: tests declare the claims they cover, a vitest reporter
   records each run, and `evidence` checks the run against the ledger, with project rules
   plugged in as profiles;
-- renders a summary meant to be committed (`report`).
+- renders a summary meant to be committed (`report`);
+- converts to and from other formats, starting with Open Knowledge Format (`export`,
+  `import`).
 
 Results validate against the JSON Schemas in `schema/`.
 
@@ -47,7 +49,7 @@ commit hooks. Review of the pull request is the guarantee. The limits:
 - **Only added records' acceptances are checked.** Records already on the base are
   compared by digest; their acceptances are not checked again.
 - **The sponsor rule is `append`'s, not an invariant.** `append` refuses an agent's or
-  service's proposal that no human sponsors. `check` passes one added by hand, and the
+  process's proposal that no human sponsors. `check` passes one added by hand, and the
   brief and report show its tier as `autonomous` or `unattributed`.
 - **`self` runs the change's own code.** The `self` CI job uses the change's checker,
   config and evidence command, so the change can alter all three. It is a convenience
@@ -61,8 +63,8 @@ commit hooks. Review of the pull request is the guarantee. The limits:
 npm install @tsyche/assurance-ledger
 ```
 
-Requires Node 20 or later. It installs no runtime dependencies: `ajv`, `ajv-formats` and
-`canonicalize` are bundled into `dist/`. Two peer dependencies are optional: `vitest` (3.2 or
+Requires Node 20 or later. It installs no runtime dependencies: `ajv`, `ajv-formats`,
+`canonicalize` and `yaml` are bundled into `dist/` (see `THIRD-PARTY-NOTICES.md`). Two peer dependencies are optional: `vitest` (3.2 or
 later), needed only for the reporter, and `typescript` (5 or later), which the
 provisional `ts` binding loads from your repository to check that a `#Symbol` subject
 exists. Without it, such subjects are reported as not checked.
@@ -166,25 +168,48 @@ add `sets` to a decision draft by hand before `accept`.
 | Record                      | A decision or a statement, one file each. Every record has an `id` and an `at`. Ids are never reused.                                                                                                                                                                                                               |
 | Decision                    | The only record that settles claims. It can settle or withdraw claims (`settles`), answer statements (`answers`) and change the roster or the required modules (`sets`). It needs an acceptance.                                                                                                                    |
 | Genesis decision            | The first record. It must add at least one human to the roster.                                                                                                                                                                                                                                                     |
-| Claim                       | One commitment, written as a sentence. Its content is `text`, `consequence` and `subjects`, with optional `enforced`, `source`, `dependsOn` and `ext`.                                                                                                                                                              |
+| Claim                       | One commitment, written as a sentence. Its content is `text`, `consequence` and `subjects`, with optional `enforced`, `mirror`, `dependsOn` and `ext`.                                                                                                                                                              |
 | Consequence                 | How bad it is if the claim doesn't hold: 1 minor, 2 contained, 3 serious, 4 severe.                                                                                                                                                                                                                                 |
 | Enforced                    | `enforced: false` means decided, but not required to hold yet. Such a claim needs no subjects and no covers.                                                                                                                                                                                                        |
 | Settle, supersede, withdraw | A decision settles a claim by giving its full content. Settling it again supersedes the earlier decision for that claim, and needs `supersedes` and `because`. Withdrawing removes its content.                                                                                                                     |
 | Statement                   | Something a principal says: `proposes` (a claim to settle, change or withdraw), `opposes` (an objection), `supports` or `notes`. It settles nothing. It is open until a decision answers it or its author replaces it.                                                                                              |
-| Principal, roster           | A principal is whoever acts: a `human`, an `agent` or a `service`, with an id. The roster is the list of principals. Only decisions change it.                                                                                                                                                                      |
+| Principal, roster           | A principal is whoever acts: a `human`, an `agent` or a `process`, with an id. The roster is the list of principals. Only decisions change it.                                                                                                                                                                      |
 | Acceptance                  | An entry in a decision's `acceptedBy`: the id of a human on the roster and the decision's digest.                                                                                                                                                                                                                   |
-| Tier                        | How a statement's authorship is read: `human`; `assisted` (by an agent or service, approved by a human); `autonomous` (not approved); `unattributed` (author unknown, or lacking a proof the ledger requires; this checker also reads an author not on the roster as unattributed, which invariant 4 fails anyway). |
+| Tier (authorship)           | How a statement's authorship is read: `human`; `assisted` (by an agent or process, approved by a human); `autonomous` (not approved); `unattributed` (author unknown, or lacking a proof the ledger requires; this checker also reads an author not on the roster as unattributed, which invariant 4 fails anyway). |
 | Locator                     | A pointer to something outside the ledger, written `<scheme>:<rest>`, such as `file:src/billing/invoice.ts`.                                                                                                                                                                                                        |
 | Subject                     | A locator in a claim's `subjects`: what the claim constrains.                                                                                                                                                                                                                                                       |
 | Module                      | Something the ledger requires as `id@version`, in a decision's `sets.modules.require`. The [config](#config-file) registers its implementation.                                                                                                                                                                     |
 | Binding                     | A module that gives a locator scheme its meaning: when two locators match, whether a target exists, how a mirror is read.                                                                                                                                                                                           |
 | Proof scheme                | A module that verifies a proof, such as a signature, on an acceptance or a statement. None ships with this package.                                                                                                                                                                                                 |
-| Mirror, outside state       | A claim's `source` names where a copy of its text is kept outside the ledger: its mirror. `--outside` names the state it is read from. Its status is `matches`, `drifted`, `missing` or `not-checked`.                                                                                                              |
+| Mirror, outside state       | A claim's `mirror` names where a copy of its text is kept outside the ledger. `--outside` names the state it is read from. Its status is `matches`, `drifted`, `missing` or `not-checked`.                                                                                                                          |
 | Head                        | A SHA-256 digest chained over the ledger's records up to a point, starting from the digest of `[assuranceLedger, namespace]`. `head` prints the one after the last record.                                                                                                                                          |
 | Base, change                | The base is the ledger before a change, usually the target branch's. The change is the records added after it.                                                                                                                                                                                                      |
 | Brief                       | For some locators: the claims whose subjects match, their open proposals and objections, and matching declined proposals. What to read before working on those files.                                                                                                                                               |
 | Cover                       | A test's declaration that it covers a claim, or an open proposal, by id.                                                                                                                                                                                                                                            |
 | I-JSON                      | Strict JSON (RFC 7493): no duplicate member names, no unpaired surrogates, numbers within double range.                                                                                                                                                                                                             |
+
+## How this relates to OKF
+
+[Open Knowledge Format](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md)
+(OKF) describes what is known, in Markdown documents that people and agents keep
+rewriting. An Assurance Ledger records what was decided and who accepted it, and `check`
+fails when a merged record changes. They work side by side: see
+[Other formats](#other-formats-export-and-import).
+
+The two use the same word where they mean the same thing. Where they don't, this is how
+the terms compare (OKF v0.3):
+
+| Here               | In OKF                                                                                                                                                                                                              |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Principal          | An actor. A principal is also on the roster: `alice`, a `human`, is the actor `human:alice`.                                                                                                                        |
+| `human`, `process` | The same meaning as the actor schemes `human:` and `process:`.                                                                                                                                                      |
+| Acceptance         | More than `verified`, which says someone checked content against its sources: an acceptance commits the project to a decision's exact content. `export` writes one as `verified`; `import` never reads one from it. |
+| Tier               | Not a trust tier. A tier here says who stands behind a statement; OKF's says who checked a document.                                                                                                                |
+| Mirror             | Not `sources`. A mirror is a copy of the claim's text; `sources` are what a document was made from.                                                                                                                 |
+| Withdrawn          | Closest to `status: deprecated`.                                                                                                                                                                                    |
+| `supersedes`       | Runs the other way from `superseded_by`: a new decision names the older one, and the claim keeps its id.                                                                                                            |
+| Draft              | Not `status: draft`. A draft here is a working file outside the ledger.                                                                                                                                             |
+| Evidence           | Not attestation. Evidence is a test run that covers claims; an attestation checks how one value was computed.                                                                                                       |
 
 ## The four invariants
 
@@ -207,11 +232,12 @@ A record's `ext` holds fields beyond the core, keyed by who defines them, much a
 under `ext.assurance`. They aren't part of the core, and another checker keeps them as
 it finds them:
 
-| Field                              | Where                                                             | What it's for                                                                                                                   |
-| ---------------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `fingerprint`                      | a note or objection, set by `new finding --fingerprint`           | The same finding raised twice shares it; `evidence` reports two open statements with one fingerprint (`duplicate-fingerprint`). |
-| `addedDecisions`                   | `check --json` output, when there is a base                       | The decisions the change adds.                                                                                                  |
-| `firstDecision`, `firstDecisionAt` | a claim in `brief` output, when a later decision settles it again | The decision that first settled the claim, and when.                                                                            |
+| Field                              | Where                                                             | What it's for                                                                                                                                                                                                                                                                                       |
+| ---------------------------------- | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `fingerprint`                      | a note or objection, set by `new finding --fingerprint`           | The same finding raised twice shares it; `evidence` reports two open statements with one fingerprint (`duplicate-fingerprint`).                                                                                                                                                                     |
+| `import`                           | a proposal drafted by `import`                                    | How it was made: the `format` and its version, the `digestVersion` that `origin.digest` follows, and the document's git `blob`, so that `git cat-file -p <blob>` shows what it said, if that version was committed. `blob` is left out when git can't compute it, such as when git isn't installed. |
+| `addedDecisions`                   | `check --json` output, when there is a base                       | The decisions the change adds.                                                                                                                                                                                                                                                                      |
+| `firstDecision`, `firstDecisionAt` | a claim in `brief` output, when a later decision settles it again | The decision that first settled the claim, and when.                                                                                                                                                                                                                                                |
 
 ## CLI
 
@@ -238,11 +264,17 @@ assurance-ledger accept --draft <file> --principal <human id> [--ledger <dir>] [
 assurance-ledger append --draft <file> [--principal <human id>] [--ledger <dir>] [--config <file> | --no-config]
 assurance-ledger reject --id <ID> --statement <PROPOSAL>... --principal <human id> --reason <text>
                        [--title <text>] [--at <date-time>] [--ledger <dir>] [--config <file> | --no-config]
+assurance-ledger export --format <id> --out <dir> [--ledger <dir|file>] [--config <file> | --no-config]
+assurance-ledger import --format <id> --from <dir> [--name <name>] [--ledger <dir>]
+                       [--config <file> | --no-config] [--json]
+assurance-ledger import --format <id> --from <dir> --select <ID>=<item> --by <principal> [--about <CLAIM>]
+                       [--consequence <1-4>] [--subject <loc>]... [--mirror] [--reason <text>] [--at <date-time>]
+                       [--name <name>] [--ledger <dir>] [--config <file> | --no-config]
 ```
 
 - `--ledger` takes a ledger directory (`.assurance`, or a directory that contains one) or
-  a single-file ledger. The default is `./.assurance`. `new`, `accept`, `append` and
-  `reject` need a directory.
+  a single-file ledger. The default is `./.assurance`. `new`, `accept`, `append`,
+  `reject` and `import` need a directory.
 - `--base-rev` loads the base from a git revision, using read-only git commands.
   - A revision that doesn't resolve to a commit is an error (exit 2), never an empty base.
   - If the ledger doesn't exist at a valid revision, the base is empty: the summary says
@@ -281,11 +313,11 @@ origin/main,main`).
   They print any problems to stderr and exit 1. `brief` still prints the brief;
   `head` prints nothing.
 
-| Exit code | `check`, `evidence`                          | `brief`, `head`, `report`                    | `new`, `accept`, `append`, `reject` |
-| --------- | -------------------------------------------- | -------------------------------------------- | ----------------------------------- |
-| 0         | passes                                       | done, no ledger problems                     | done                                |
-| 1         | fails                                        | the ledger has problems (reported on stderr) | refused (stderr says why)           |
-| 2         | usage, load, configuration or internal error | same                                         | same                                |
+| Exit code | `check`, `evidence`                          | `brief`, `head`, `report`                    | `new`, `accept`, `append`, `reject`, `export`, `import` |
+| --------- | -------------------------------------------- | -------------------------------------------- | ------------------------------------------------------- |
+| 0         | passes                                       | done, no ledger problems                     | done                                                    |
+| 1         | fails                                        | the ledger has problems (reported on stderr) | refused (stderr says why)                               |
+| 2         | usage, load, configuration or internal error | same                                         | same                                                    |
 
 Directory layout: each record is one file, `<n>-<slug>.alr.json`, kept in range folders of
 100 numbers: `ledger/0000-0099/`, `ledger/0100-0199/`, and so on. Only the number orders
@@ -321,7 +353,7 @@ change, because it is computed over the records, not their paths.
 A ledger requires a module in a decision (`sets.modules.require`, for example
 `["files-provisional@0.1"]`). The config registers the implementation.
 
-`check`, `brief`, `evidence`, `report`, `accept`, `append` and `reject` load `config.json`
+`check`, `brief`, `evidence`, `report`, `accept`, `append`, `reject`, `export` and `import` load `config.json`
 from the ledger directory (or next to a single-file ledger), else `config.mjs`. `--config <file>`
 names another file, and `--no-config` loads none. `head` and `new` use no config and
 reject both flags. Having both files is an error (exit 2) for every command, whatever
@@ -336,10 +368,11 @@ flags are given. With `--change-rev`, the config still comes from the working tr
 - `builtins: true` registers the provisional bindings.
 - `evidence.resolveSubjects` (default `true`) turns the subject check off when `false`;
   see [Evidence](#evidence).
-- Anything else except `$comment` is refused, including `modules` and `profiles`, which need code.
+- Anything else except `$comment` is refused, including `modules`, `profiles` and `formats`, which need code.
 
 **`config.mjs`** is an ES module that exports `modules` (and optionally `profiles`, see
-[Profiles](#profiles), `builtins` and `evidence`). If a ledger requires a module that
+[Profiles](#profiles), `formats`, see [Adding a format](#adding-a-format), `builtins` and
+`evidence`). If a ledger requires a module that
 isn't registered, the check fails with a `module` failure. Each module needs `kind`,
 `id` and `version`; a binding also needs `schemes` and `matches`, and a proof scheme
 needs `verify`. A malformed config exits 2.
@@ -352,8 +385,8 @@ needs `verify`. A malformed config exits 2.
 > failure. A `config.json` is not code and is safe to load.
 
 No bindings are registered by default. The provisional ones register only with
-`builtins: true`, or when a `config.mjs` lists `filesBinding()` / `tsBinding()` in `modules`, and only
-under the ids `files-provisional@0.1` and `ts-provisional@0.1`.
+`builtins: true`, or when a `config.mjs` lists `filesBinding()`, `tsBinding()` or `okfBinding()` in `modules`, and only
+under the ids `files-provisional@0.1`, `ts-provisional@0.1` and `okf-provisional@0.1`.
 
 ```js
 // .assurance/config.mjs
@@ -384,13 +417,14 @@ A binding may also implement `locatorsForPath(path)`, mapping a repository-relat
 to locators for `brief --changed`. The provisional bindings do: `files-provisional` maps a
 path to `file:<path>`; `ts-provisional` maps a TS/JS source file to `ts:<path>`, and any
 file in a package to `ts:<package dir>` (nearest directory with a `package.json`, unless
-it is the root) and `ts:<package name>`.
+it is the root) and `ts:<package name>`; `okf-provisional` maps a `.md` file to
+`okf:<path>`.
 
 A binding may implement `resolves(locator)` too: whether the target exists in the
 working tree, returning `{ status: 'resolves' }`, `{ status: 'unresolved', reason }` or
 `{ status: 'not-checked', reason }`. The evidence check uses it.
 
-- `files-provisional`: the file or directory exists. A `#fragment` is not checked.
+- `files-provisional`, `okf-provisional`: the file or directory exists. A `#fragment` is not checked.
 - `ts-provisional`: `ts:<path>` is a file or directory under the root, or
   `ts:<package name>` is a package there.
   - Packages are found from `package.json` files up to four directories below the root,
@@ -664,7 +698,7 @@ Markdown meant to be committed and diffed.
     whole match, is the group; `id:^([^-]+)` groups by the id up to its first `-`.
 - For each claim: status (settled or withdrawn), enforced flag, latest settling decision
   and its `at`, and the decision that first settled it when a later one superseded it.
-- Then its subjects, `dependsOn`, source and mirror status (with `--outside`), text and,
+- Then its subjects, `dependsOn`, mirror and its status (with `--outside`), text and,
   with `--run`, its covering cases and their outcomes.
 - Open proposals: author, tier, `at`, `ext` labels, covers.
 - Declined proposals: `at`, the declining decision and its `at`, the reason.
@@ -703,7 +737,7 @@ to their instructions:
 A proposal in the ledger is permanent, so add one once it is worth keeping on record.
 Until then, keep it as a draft.
 
-- **Adding one.** A proposal by an agent or service needs a human sponsor:
+- **Adding one.** A proposal by an agent or process needs a human sponsor:
   `append --principal <human id>` records that human's approval in `approvedBy`, and the
   proposal reads as `assisted`. A human's own proposal needs no sponsor. Notes and
   objections don't take one. A proposal by `unknown` can't be sponsored, so `append`
@@ -780,6 +814,171 @@ A content file (`rounding.json`, `total.json`) holds one claim's content:
   number (at least 4 digits), then a slug of the decision's title or the statement's
   text. Then the draft is deleted. Acceptance recorded this way is attribution, not
   proof: see [What it does and doesn't guarantee](#what-it-does-and-doesnt-guarantee).
+
+## Other formats: export and import
+
+`export` and `import` convert between a ledger and another format. Open Knowledge Format
+(`okf`, v0.3) is built in.
+
+### Export
+
+```sh
+assurance-ledger export --format okf --out docs/decisions
+```
+
+This writes an OKF bundle: `claims/<CLAIM>.md` for each claim, and an `index.md`. The
+ledger stays the source; don't edit the export by hand. The output depends only on the
+ledger and what you added to `index.md`, so CI can export again and run
+`git diff --exit-code`.
+
+- The claim's text is the document's `description`. A withdrawn claim is `deprecated`.
+- Each acceptance is written as a `verified` event, the nearest thing OKF has. The body
+  says that it is a commitment, not evidence that the claim holds.
+- `generated` names the author of the accepted proposal. It is left out when the ledger
+  doesn't say who wrote the text.
+- A claim with `enforced: false` is marked "Decided, not yet in force".
+- What OKF has no field for goes in `x-alr-*` keys: consequence, subjects, mirror and so on.
+- What you add to the frontmatter of `index.md`, such as a `license`, is kept.
+- `export` lists the files it wrote in `.assurance-export.json`, and replaces only those.
+  It refuses to overwrite any other file, and to export a ledger with problems. Commit
+  that list with the export.
+
+### Import
+
+```sh
+# what is there, and what changed since it was imported
+assurance-ledger import --format okf --from docs/finance
+
+# draft a proposal from one document
+assurance-ledger import --format okf --from docs/finance --select BILLING-P-010=metrics/revenue --by review-bot
+```
+
+Import only ever writes a [draft](#drafts), one per command. The draft then goes the way
+of any proposal: a person sponsors it, and a decision accepts or declines it.
+
+- **A review in the other tool is not an acceptance here.** An OKF `verified` is quoted in
+  the draft's reason, for whoever reviews it.
+- **What the document doesn't say, you write.** The claim's text comes from its
+  `description`. The consequence and subjects are placeholders, unless you pass
+  `--consequence` and `--subject`; `append` refuses the draft until they are written.
+- **`origin` records where it came from**: the source (`okf:docs/finance`), the document and a
+  digest of what it says ([defined below](#the-okf-digest)). A new review is not a change;
+  being deprecated is.
+- **The source's name must stay the same from one import to the next.** It is how the
+  ledger recognizes a document it has seen. By default it is the directory's path in the
+  repository. For a directory outside it, or one that may move, give a `--name`, the same
+  one each time. Leave out revisions, dates and version numbers: `finance`, not
+  `finance@3f2a91c`.
+- **If a document is renamed,** it lists as `missing` and `new`. Import it with
+  `--about <CLAIM>`, or it would propose a second claim.
+- **If the directory is a different one** from an earlier import but looks like the same
+  place (above it, below it, or in other letter case), `import` refuses, unless you give a `--name`.
+- **What a document says about itself is quoted, not checked.** Anyone who can write the
+  document can write `verified`. Read a draft before you sponsor it.
+- **Importing again.** The listing compares digests:
+
+  | Status           | Meaning                                                                                                                                                                                                     |
+  | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | `new`            | Never imported.                                                                                                                                                                                             |
+  | `unchanged`      | As it was when last imported. Importing it again is refused.                                                                                                                                                |
+  | `changed`        | It says something else now. A draft from it is about the claim it became, and keeps that claim's consequence and subjects.                                                                                  |
+  | `not-comparable` | Its last import's digest follows another `digestVersion`, or doesn't say which, so whether it changed can't be told. Import it again, even if its sentence is the same: later listings can then compare it. |
+  | `missing`        | Imported before, and no longer there.                                                                                                                                                                       |
+  | `own`            | This ledger exported it.                                                                                                                                                                                    |
+
+  An item can be `changed` while its sentence is still the claim's, because its title or
+  body changed; the listing says so, and there is nothing to draft. None of these fails
+  anything: a change in someone else's document is a reason to look, not an error.
+
+**`origin` or `mirror`?** Every import records `origin`. Add `--mirror` only when your
+project owns the wording, so that the document is a copy that should keep saying what the
+claim says. `check --outside worktree` then reports whether it does. That needs a decision
+that requires `okf-provisional@0.1`, which compares the claim with the document's
+`description`. A document that no longer has one is `missing`.
+
+### The OKF digest
+
+For an OKF document, `origin.digest` is SHA-256 over the RFC 8785 form of this object:
+
+```json
+{ "title": …, "description": …, "status": …, "superseded_by": …, "body": … }
+```
+
+It is written `sha256:` and 64 lowercase hex digits. The object always has all five members.
+
+- **What is a document:** a UTF-8 file, without its byte order mark if it has one. Its first
+  line is exactly `---`, and the frontmatter ends at the next line that is exactly `---`.
+  It has a `type`. Any other file is skipped.
+- **What has no digest:** `import` warns and skips a file whose frontmatter is not a valid
+  YAML mapping, repeats a key, uses a tag outside the core schema, or has text that is not
+  valid Unicode.
+- **Line endings:** in the whole file, CRLF and lone CR become LF first.
+- **`title`, `description`, `superseded_by`:** the frontmatter's value, read as YAML 1.2
+  with the core schema.
+  - Text is trimmed.
+  - A number or boolean is written as JSON writes it: `1.50` is `"1.5"`.
+  - One that is absent, null, empty once trimmed, a list, a mapping, or an infinite or
+    not-a-number value is `null`.
+- **`status`:** the same, but `"stable"` wherever the others would be `null`, as OKF reads
+  it. So a document without a `status` and one with `status: stable` have the same digest.
+- **`body`:** everything after the frontmatter's closing `---` line, trimmed. An empty one
+  is `""`.
+- **Trimmed** means without white space and line breaks at either end, as JavaScript's
+  `trim()` defines them. Nothing inside the text changes, and there is no Unicode
+  normalization.
+
+This is `digestVersion` 1. If the definition ever changes, so does that number. Digests
+with different numbers are never compared: such a document lists as `not-comparable`.
+
+Every other field is left out, so `verified`, `generated`, `stale_after`, `sources` and
+`tags` can change without changing the digest.
+
+### Adding a format
+
+A `config.mjs` can register more formats, and `--format` names them by id. A format only
+converts text; the CLI reads and writes the files and makes the drafts.
+
+```js
+// .assurance/config.mjs
+import { digest } from '@tsyche/assurance-ledger';
+
+/** claims.csv: one `id,text` line per claim. */
+const csv = {
+  id: 'csv',
+  version: '1',
+  // the ledger as files; must be deterministic
+  export: (view) => [
+    {
+      path: 'claims.csv',
+      text: [...view.claims.values()]
+        .map((c) => `${c.id},${c.content?.text ?? ''}\n`)
+        .join(''),
+    },
+  ],
+  // files to items; `key` must stay the same from one import to the next
+  import: (files) => ({
+    items: files.flatMap(({ path, text }) =>
+      text
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => {
+          const [key, ...rest] = line.split(',');
+          const claim = rest.join(',');
+          return { key, path, text: claim, digest: digest(claim) };
+        }),
+    ),
+    problems: [],
+  }),
+  accepts: (path) => path.endsWith('.csv'),
+};
+
+export default { formats: [csv] };
+```
+
+Either of `export` and `import` may be left out. Set `digestVersion`, a number, if you may
+ever change what `digest` covers. `mirrorLocator(path)` turns on
+`--mirror`. A format is an adapter (core §9), but no ledger
+needs to require it, and `check` doesn't use any.
 
 ## Brief for changed files
 
@@ -923,6 +1122,7 @@ Other exports:
 | Strict JSON         | `parseIJson` and `parseJsonDetailed`, which reject or report duplicate member names, unpaired surrogates and numbers out of double range                                                                                                |
 | Schema              | `validateRecord`, `validateCheckerResult`, `validateBrief`, `validateClaimContent`, `validateTimestamp` (a record's `at`)                                                                                                               |
 | Report and drafting | `buildReport`, `renderReportMarkdown`, `draftDecision`, `draftProposal`, `draftFinding`, `draftRejection`, `sponsorStatement`, `localTimestamp`, `recordTime`, `recordFileName`, `placeholderPaths`, `changedPaths`, `locatorsForPaths` |
+| Formats             | `okfFormat`, `importStates`, `draftImport`, `similarSource`, `readTree`, `writeExport`, and the type `FormatModule`                                                                                                                     |
 
 ## Development
 
@@ -935,7 +1135,8 @@ pnpm --filter @tsyche/assurance-ledger test        # or test:cov, with coverage
 ```
 
 The CLI tests, and the end-to-end reporter test (which runs vitest), run against `dist/`,
-so build before testing.
+so build before testing. The tests that check OKF exports with OKF's own validator need
+Python 3 with PyYAML, and are skipped without it.
 
 ## License
 

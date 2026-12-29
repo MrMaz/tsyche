@@ -1,6 +1,6 @@
 {
   "name": "@tsyche/assurance-ledger",
-  "version": "0.1.0-alpha.3",
+  "version": "0.1.0-alpha.4",
   "description": "Checker, brief builder, head computation, mirror reporting, test covers and evidence checking, reports and record drafting for the Assurance Ledger Core v0.1 (draft).",
   "license": "BSD-3-Clause",
   "author": "Marshall Sorenson",
@@ -73,7 +73,8 @@
   },
   "files": [
     "dist",
-    "schema"
+    "schema",
+    "THIRD-PARTY-NOTICES.md"
   ],
   "sideEffects": false,
   "publishConfig": {
@@ -113,6 +114,7 @@
     "ts-jest": "^29.4.0",
     "tsup": "^8.5.0",
     "typescript": "^5.9.3",
-    "vitest": "^3.2.7"
+    "vitest": "^3.2.7",
+    "yaml": "^2.8.0"
   }
 }

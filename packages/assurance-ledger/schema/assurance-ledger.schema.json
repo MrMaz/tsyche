@@ -96,7 +96,7 @@
     },
     "principal": {
       "type": "object",
-      "description": "Whoever acts. An agent or service doesn't name a human as author, acceptor or approver unless that human directed it (core §4, §10).",
+      "description": "Whoever acts. An agent or process doesn't name a human as author, acceptor or approver unless that human directed it (core §4, §10).",
       "required": ["id", "kind"],
       "additionalProperties": false,
       "properties": {
@@ -104,7 +104,7 @@
           "$ref": "#/$defs/id"
         },
         "kind": {
-          "enum": ["human", "agent", "service"]
+          "enum": ["human", "agent", "process"]
         },
         "identity": {
           "$ref": "#/$defs/identity",
@@ -122,7 +122,7 @@
           "type": "string",
           "minLength": 1
         },
-        "source": {
+        "mirror": {
           "allOf": [
             {
               "$ref": "#/$defs/locator"
@@ -133,7 +133,7 @@
               }
             }
           ],
-          "description": "Optional. Where a copy of the text (its mirror) is kept outside the ledger. The ledger's text is the commitment; the mirror is a cache a checker compares against it (core §4, §5)."
+          "description": "Optional. Its mirror: where a copy of the text is kept outside the ledger. The ledger's text is the commitment; the copy is a cache a checker compares against it (core §4, §5)."
         },
         "consequence": {
           "enum": [1, 2, 3, 4],
@@ -468,7 +468,7 @@
         },
         "at": {
           "$ref": "#/$defs/timestamp",
-          "description": "When the statement was made, as its writer asserts it; for an import, when the source made it, where known. Informational: the ledger's order is the order of records, not of these times. In the statement's digest, so approvals carry it (core §4)."
+          "description": "When the statement was made, as its writer asserts it; for an item an adapter relays, when the source made it, where known. Informational: the ledger's order is the order of records, not of these times. In the statement's digest, so approvals carry it (core §4)."
         },
         "ext": {
           "$ref": "#/$defs/ext"
@@ -479,13 +479,7 @@
           "items": {
             "$ref": "#/$defs/approval"
           },
-          "description": "On a statement by an agent or service: humans who approved it, each carrying the statement's digest (taken without proof and approvedBy), with a proof where the ledger requires a proof scheme. Makes the statement assisted (core §4, §5). Ignored on a human's statement; an approval by a principal that isn't human counts for nothing."
-        },
-        "until": {
-          "type": "string",
-          "format": "date",
-          "description": "Optional: an RFC 3339 full-date after which modules may treat the statement as lapsed. The core does not fix its time zone. The pattern enforces the form, since `format` is an annotation by default in 2020-12.",
-          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          "description": "On a statement by an agent or process: humans who approved it, each carrying the statement's digest (taken without proof and approvedBy), with a proof where the ledger requires a proof scheme. Makes the statement assisted (core §4, §5). Ignored on a human's statement; an approval by a principal that isn't human counts for nothing."
         }
       },
       "allOf": [
@@ -779,7 +773,7 @@
         },
         "mirrors": {
           "type": "array",
-          "description": "One entry for each settled claim with a source, with its mirror status (core §5). Empty when there are none. Reported; never a failure in the core.",
+          "description": "One entry for each settled claim with a mirror, with its mirror status (core §5). Empty when there are none. Reported; never a failure in the core.",
           "items": {
             "type": "object",
             "required": ["claim", "status"],
@@ -856,9 +850,9 @@
         "withdrawn": {
           "const": true
         },
-        "mirror": {
+        "mirrorStatus": {
           "$ref": "#/$defs/mirrorStatus",
-          "description": "For a settled claim with a source: its mirror status; not-checked when the brief was built without outside state (core §5)."
+          "description": "For a settled claim with a mirror: its status; not-checked when the brief was built without outside state (core §5)."
         }
       },
       "oneOf": [

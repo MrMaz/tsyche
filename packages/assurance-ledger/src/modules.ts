@@ -18,7 +18,7 @@ export interface ModuleBase {
 
 /**
  * A locator binding module (core §8): which locator schemes it covers, when two
- * locators match, and optionally how a `source` mirror is read and compared.
+ * locators match, and optionally how a mirror is read and compared.
  */
 export interface BindingModule extends ModuleBase {
   kind: 'binding';
