@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { exportView } from '../export-view';
 import { writeExport } from '../format-files';
 import { okfFormat } from '../formats';
 import { readLedger } from '../reader';
@@ -143,6 +144,13 @@ if (required && !available)
     exportOkf(v);
     expect(readFileSync(index, 'utf8')).toContain('license: MIT');
     expect(validate()).toMatchObject(clean(8));
+
+    // narrowed: a dependency outside the export is no broken link
+    exportOkf(
+      exportView(v, { claims: (id) => id === 'linked', subjects: false }),
+    );
+    expect(readFileSync(index, 'utf8')).toContain('license: MIT');
+    expect(validate()).toMatchObject(clean(2));
   });
 
   it('does find something wrong with a bad bundle', () => {

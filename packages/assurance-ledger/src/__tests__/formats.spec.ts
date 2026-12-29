@@ -11,7 +11,13 @@ import { dirname, join } from 'node:path';
 import { placeholderPaths } from '../authoring';
 import { okfBinding } from '../bindings';
 import { digest } from '../digest';
-import { EXPORT_MANIFEST, readTree, writeExport } from '../format-files';
+import { exportView, leftOutDependencies } from '../export-view';
+import {
+  EXPORT_MANIFEST,
+  readTree,
+  withoutExports,
+  writeExport,
+} from '../format-files';
 import {
   type FormatFile,
   type FormatModule,
@@ -290,6 +296,70 @@ describe('OKF export', () => {
       license: 'MIT',
       okf_version: '0.3',
     });
+  });
+});
+
+describe('a narrowed export', () => {
+  const records = [
+    decision({
+      id: 'd1',
+      settles: [
+        { claim: 'A-1', content: content('One.') },
+        { claim: 'A-2', content: content('Two.') },
+        {
+          claim: 'B-1',
+          content: content('Three.', undefined, {
+            dependsOn: ['A-1', 'B-2', 'auth/X-1'],
+          }),
+        },
+        { claim: 'B-2', content: content('Four.') },
+      ],
+    }),
+    decision({
+      id: 'd2',
+      settles: [
+        { claim: 'A-2', withdraw: true, supersedes: 'd1', because: 'Gone.' },
+      ],
+    }),
+  ];
+
+  it('holds only the claims asked for, and marks what they depend on outside it', async () => {
+    const v = await view(...records);
+    const b = exportView(v, { claims: (id) => id.startsWith('B-') });
+    const files = new Map(
+      okfFormat.export!(b, none).map((f) => [f.path, f.text]),
+    );
+    expect([...files.keys()]).toEqual([
+      'index.md',
+      'claims/B-1.md',
+      'claims/B-2.md',
+    ]);
+    expect(files.get('index.md')).not.toContain('A-');
+    const doc = parseOkf(files.get('claims/B-1.md')!)!;
+    expect(doc.body).toContain(
+      '* A-1 (not in this export)\n* [B-2](./B-2.md)\n* auth/X-1\n',
+    );
+    expect(doc.frontmatter['x-alr-depends-on']).toEqual([
+      'A-1',
+      'B-2',
+      'auth/X-1',
+    ]);
+    expect(leftOutDependencies(b)).toEqual(['A-1']);
+    expect(leftOutDependencies(v)).toEqual([]);
+    expect(v.claims.size).toBe(4);
+  });
+
+  it('leaves out subjects, of withdrawn claims too, and changes nothing else', async () => {
+    const v = await view(...records);
+    const text = (from: typeof v) =>
+      okfFormat.export!(from, none)
+        .map((f) => f.text)
+        .join('');
+    expect(text(v).match(/x-alr-subjects/g)).toHaveLength(4);
+    expect(text(exportView(v, { subjects: false }))).toBe(
+      text(v).replace(/x-alr-subjects:.*\n(?: .*\n)*/g, ''),
+    );
+    expect(v.claims.get('A-1')?.content?.subjects).toEqual(['ts:pkg#A']);
   });
 });
 
@@ -853,6 +923,79 @@ describe('reading and writing trees', () => {
     expect(() =>
       writeExport(out(), { ...what, namespace: 'other' }, () => file('1')),
     ).toThrow(/holds an export of demo/);
+  });
+
+  const files = (...paths: string[]) =>
+    paths.map((path) => ({ path, text: path }));
+  const listed = () =>
+    JSON.parse(readFileSync(join(out(), EXPORT_MANIFEST), 'utf8')).files;
+
+  it('deletes what an export wrote and no longer returns, and nothing else', () => {
+    writeExport(out(), what, () => files('a.md', 'b/c/d.md', 'e/f.md'));
+    put('out/e/mine.md', 'mine');
+    expect(writeExport(out(), what, () => files('a.md'))).toEqual([
+      'b/c/d.md',
+      'e/f.md',
+    ]);
+    expect(existsSync(join(out(), 'b'))).toBe(false);
+    expect(readTree(out()).files.map((f) => f.path)).toEqual([
+      'a.md',
+      'e/mine.md',
+    ]);
+    expect(listed()).toEqual(['a.md']);
+    expect(writeExport(out(), what, () => files('a.md'))).toEqual([]);
+  });
+
+  it('deletes nothing when it refuses, and nothing in a directory to keep out of', () => {
+    writeExport(out(), what, () => files('a.md', 'b.md'));
+    put('out/mine.md', 'mine');
+    expect(() => writeExport(out(), what, () => files('mine.md'))).toThrow(
+      /wasn't written by an export/,
+    );
+    expect(existsSync(join(out(), 'b.md'))).toBe(true);
+    put('out/ledger/x.json', 'a record');
+    put(
+      `out/${EXPORT_MANIFEST}`,
+      JSON.stringify({ ...what, files: ['ledger/x.json'] }),
+    );
+    expect(() =>
+      writeExport(out(), what, () => files('a.md'), join(out(), 'ledger')),
+    ).toThrow(/must not write/);
+    expect(existsSync(join(out(), 'ledger/x.json'))).toBe(true);
+  });
+
+  it('refuses a file inside another file before deleting anything', () => {
+    writeExport(out(), what, () => files('old.md'));
+    expect(() => writeExport(out(), what, () => files('A', 'a/b/c'))).toThrow(
+      /returned A as a file, and a\/b\/c inside it/,
+    );
+    expect(listed()).toEqual(['old.md']);
+    expect(existsSync(join(out(), 'old.md'))).toBe(true);
+  });
+
+  it('writes a file whose name differs from a deleted one only by case', () => {
+    writeExport(out(), what, () => files('c1.md'));
+    writeExport(out(), what, () => files('C1.md'));
+    expect(readTree(out()).files).toEqual(files('C1.md'));
+    // after an export that was interrupted, both may be listed
+    put(
+      `out/${EXPORT_MANIFEST}`,
+      JSON.stringify({ ...what, files: ['C1.md', 'c1.md'] }),
+    );
+    writeExport(out(), what, () => files('C1.md'));
+    expect(readTree(out()).files).toEqual(files('C1.md'));
+    expect(listed()).toEqual(['C1.md']);
+  });
+
+  it('tells the files of an export, at any depth, from the rest', () => {
+    writeExport(join(out(), 'refs', 'claims'), what, () =>
+      files('index.md', 'claims/a.md'),
+    );
+    put('out/refs/claims/claims/mine.md', '');
+    put('out/index.md', '');
+    expect(
+      withoutExports(out(), readTree(out()).files).map((f) => f.path),
+    ).toEqual(['index.md', 'refs/claims/claims/mine.md']);
   });
 
   it.each([

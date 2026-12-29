@@ -51,15 +51,18 @@ import {
   profileProblems,
   renderEvidence,
 } from './evidence';
-import { readTree, writeExport } from './format-files';
+import { exportView, leftOutDependencies } from './export-view';
+import { readTree, withoutExports, writeExport } from './format-files';
 import {
   FormatError,
+  type FormatFile,
   type FormatModule,
   formatProblem,
   isFormat,
   okfFormat,
 } from './formats';
 import { errorMessage, isObject, printable } from './guards';
+import { idRegex } from './id-regex';
 import {
   type ImportProvenance,
   type ImportState,
@@ -67,7 +70,7 @@ import {
   importStates,
   similarSource,
 } from './importing';
-import { parseJsonDetailed } from './json';
+import { decodeUtf8, parseJsonDetailed } from './json';
 import {
   type LoadedLedger,
   LedgerLoadError,
@@ -76,6 +79,7 @@ import {
   recordFolderFor,
   resolveGitRev,
 } from './loader';
+import { checkMentions, mentionPatternProblem } from './mentions';
 import {
   type AssuranceModule,
   ModuleRegistry,
@@ -132,7 +136,9 @@ Usage:
   assurance-ledger append --draft <file> [--principal <human id>] [--ledger <dir>] [--config <file> | --no-config]
   assurance-ledger reject --id <ID> --statement <PROPOSAL>... --principal <human id> --reason <text>
                          [--title <text>] [--at <date-time>] [--ledger <dir>] [--config <file> | --no-config]
-  assurance-ledger export --format <id> --out <dir> [--ledger <dir|file>] [--config <file> | --no-config]
+  assurance-ledger export --format <id> --out <dir> [--claims id:<regex>] [--no-subjects]
+                         [--ledger <dir|file>] [--config <file> | --no-config]
+  assurance-ledger mentions --in <file|dir>... [--ledger <dir|file>] [--config <file>]
   assurance-ledger import --format <id> --from <dir> [--name <name>] [--ledger <dir>]
                          [--config <file> | --no-config] [--json]
   assurance-ledger import --format <id> --from <dir> --select <ID>=<item> --by <principal> [--about <CLAIM>]
@@ -142,10 +148,11 @@ Usage:
 --ledger     a ledger directory (.assurance, or a directory containing one) or a
              single-file ledger. Default: ./.assurance. new, accept, append, reject
              and import need a directory.
---config     config.json (data: { builtins?: boolean, evidence?: { resolveSubjects?: boolean } })
+--config     config.json (data: { builtins?: boolean, evidence?: { resolveSubjects?: boolean },
+             mentions?: { pattern: string } })
              or an ES module exporting { modules?: [...], profiles?: [...], builtins?: boolean,
-             formats?: [...], evidence?: {...} }. Default: config.json, else config.mjs, in the ledger directory
-             or next to a single-file ledger. A .mjs config is code from the repository: a
+             formats?: [...], evidence?: {...}, mentions?: {...} }. Default: config.json, else config.mjs,
+             in the ledger directory or next to a single-file ledger. A .mjs config is code from the repository: a
              change under review can alter it; prefer config.json when it is enough.
 --no-config  don't load any config; a ledger that requires modules then fails with a
              module failure. head and new use no config.
@@ -177,7 +184,13 @@ Usage:
 --group-by   group the report's claims by a dot path into the claim's content, or id:<regex>.
 --format     report: md (default) or json. export, import: a format's id: okf (built in), or
              one the config registers.
---out        export: the directory to write to. Only files an earlier export wrote are replaced.
+--out        export: the directory to write to. Only files an earlier export wrote are replaced,
+             or deleted when they are no longer part of it.
+--claims     export: only the claims whose id the regex matches, such as id:^BILLING-.
+--no-subjects  export: leave out what each claim constrains, such as source files.
+--in         mentions: a Markdown file, or a directory to read them from; repeatable. Each claim id
+             they name must be a settled claim. The config's mentions.pattern says what an id
+             looks like. Files an export wrote are skipped.
 --from       import: the directory to read, such as an OKF bundle's root.
 --name       import: what to call that directory in the ledger. It must stay the same from one
              import to the next, so leave out revisions. Default: its path in the
@@ -200,7 +213,8 @@ Drafts are written to <ledger dir>/drafts/, which the loader ignores. accept and
 never edit existing records: they validate the draft, append it as the next numbered
 file in ledger/ and delete the draft. reject adds its decision directly, with no draft.
 
-Exit codes: 0 pass, 1 the ledger or the evidence fails (check, evidence), has problems
+Exit codes: 0 pass, 1 the ledger or the evidence fails (check, evidence), a file names
+a claim that isn't settled (mentions), the ledger has problems
 (brief, head, report), or a record or file is refused (new, accept, append, reject, export, import); 2 usage,
 load, configuration or internal error.`;
 
@@ -252,6 +266,8 @@ const VALUE_FLAGS = new Set([
   'report',
   'change-rev',
   'out',
+  'claims',
+  'in',
   'from',
   'name',
   'select',
@@ -266,6 +282,7 @@ const BOOL_FLAGS = new Set([
   'changed',
   'update',
   'mirror',
+  'no-subjects',
 ]);
 const ALLOWED: Record<string, string[]> = {
   check: [
@@ -362,7 +379,17 @@ const ALLOWED: Record<string, string[]> = {
     'no-config',
     'help',
   ],
-  export: ['ledger', 'format', 'out', 'config', 'no-config', 'help'],
+  export: [
+    'ledger',
+    'format',
+    'out',
+    'claims',
+    'no-subjects',
+    'config',
+    'no-config',
+    'help',
+  ],
+  mentions: ['ledger', 'in', 'config', 'help'],
   import: [
     'ledger',
     'format',
@@ -628,6 +655,10 @@ interface LoadedConfig {
    */
   formats: FormatModule[];
   evidence: EvidenceConfig;
+  /**
+   * The regex for claim ids named in Markdown, if the config has one.
+   */
+  mentionPattern?: string;
 }
 
 /**
@@ -649,6 +680,26 @@ function evidenceConfig(value: unknown, from: string): EvidenceConfig {
       `${from}: evidence.resolveSubjects must be true or false`,
     );
   return { resolveSubjects };
+}
+
+/**
+ * The config's `mentions.pattern`, checked.
+ */
+function mentionsConfig(
+  value: unknown,
+  from: string,
+): { mentionPattern?: string } {
+  if (value === undefined) return {};
+  if (!isObject(value))
+    throw new SetupError(`${from}: mentions must be an object`);
+  for (const k of Object.keys(value))
+    if (k !== 'pattern')
+      throw new SetupError(`${from}: mentions.${k} is not an option (pattern)`);
+  const { pattern } = value;
+  const problem = mentionPatternProblem(pattern);
+  if (problem !== undefined || typeof pattern !== 'string')
+    throw new SetupError(`${from}: mentions.pattern ${problem}`);
+  return { mentionPattern: pattern };
 }
 
 /**
@@ -716,9 +767,9 @@ async function loadConfig(args: Args, loc: Location): Promise<LoadedConfig> {
         throw new SetupError(
           `${configPath}: ${k} need code; use config.mjs for them`,
         );
-      if (k !== 'builtins' && k !== 'evidence' && k !== '$comment')
+      if (!['builtins', 'evidence', 'mentions', '$comment'].includes(k))
         throw new SetupError(
-          `${configPath}: ${k} is not a config option (builtins, evidence)`,
+          `${configPath}: ${k} is not a config option (builtins, evidence, mentions)`,
         );
     }
     if (config.builtins !== undefined && typeof config.builtins !== 'boolean')
@@ -730,6 +781,7 @@ async function loadConfig(args: Args, loc: Location): Promise<LoadedConfig> {
       profiles: [],
       formats: [],
       evidence: evidenceConfig(config.evidence, configPath),
+      ...mentionsConfig(config.mentions, configPath),
     };
   }
   const ns = await importModule(configPath);
@@ -737,7 +789,7 @@ async function loadConfig(args: Args, loc: Location): Promise<LoadedConfig> {
   const config = 'default' in ns ? ns.default : ns;
   if (!isObject(config))
     throw new SetupError(
-      `${configPath}: must export an object with modules, profiles, formats, builtins or evidence`,
+      `${configPath}: must export an object with modules, profiles, formats, builtins, evidence or mentions`,
     );
   if (config.builtins !== undefined && typeof config.builtins !== 'boolean')
     throw new SetupError(`${configPath}: builtins must be true or false`);
@@ -760,6 +812,7 @@ async function loadConfig(args: Args, loc: Location): Promise<LoadedConfig> {
         ? []
         : validFormats(config.formats, configPath),
     evidence: evidenceConfig(config.evidence, configPath),
+    ...mentionsConfig(config.mentions, configPath),
   };
 }
 
@@ -1989,10 +2042,27 @@ function converting<T>(fn: () => T): T {
 }
 
 /**
- * export: write the ledger in another format. A ledger with problems isn't exported.
+ * --claims as a test of a claim's id; undefined when it isn't given.
+ */
+function claimsFlag(args: Args): ((id: string) => boolean) | undefined {
+  if (!args.flags.has('claims')) return undefined;
+  const given = required(args, 'claims');
+  if (!given.startsWith('id:'))
+    throw new UsageError(
+      `--claims takes id:<regex>, such as id:^BILLING-, not ${given}`,
+    );
+  const parsed = idRegex(given);
+  if (parsed.problem !== undefined)
+    throw new UsageError(`--claims ${parsed.problem}`);
+  return (id) => parsed.regex.test(id);
+}
+
+/**
+ * export: write the ledger, or some of its claims, in another format. A ledger with problems isn't exported.
  */
 async function exportCommand(args: Args): Promise<number> {
   const out = resolve(required(args, 'out'));
+  const claims = claimsFlag(args);
   const loc = ledgerLocation(args);
   const { registry, formats } = await loadConfig(args, loc);
   const format = formatNamed(args, formats);
@@ -2006,18 +2076,113 @@ async function exportCommand(args: Args): Promise<number> {
   const problems = ledgerProblems(loaded, view);
   if (problems.length)
     refuseWith('the ledger has problems; fix them before exporting', problems);
+  const exported = exportView(view, {
+    ...(claims ? { claims } : {}),
+    subjects: !args.bools.has('no-subjects'),
+  });
+  if (claims && !exported.claims.size)
+    throw new RefusedError(
+      `--claims ${one(args, 'claims')} matches none of the ledger's ${count(view.claims.size, 'claim')}; nothing was exported`,
+    );
   const changed = converting(() =>
     writeExport(
       out,
       { format: format.id, namespace: view.namespace },
-      (previous) => toFiles(view, previous),
+      (previous) => toFiles(exported, previous),
       loc.dir && join(loc.dir, 'ledger'),
     ),
   );
   process.stdout.write(
-    `exported ${count(view.claims.size, 'claim')} as ${format.id} ${format.version} to ${relative(process.cwd(), out) || '.'}: ${changed.length ? `${count(changed.length, 'file')} changed` : 'nothing changed'}\n`,
+    `exported ${claims ? `${exported.claims.size} of ` : ''}${count(view.claims.size, 'claim')} as ${format.id} ${format.version} to ${relative(process.cwd(), out) || '.'}: ${changed.length ? `${count(changed.length, 'file')} changed` : 'nothing changed'}\n`,
   );
+  const leftOut = leftOutDependencies(exported);
+  if (leftOut.length)
+    process.stdout.write(
+      `note: exported claims depend on ${count(leftOut.length, 'claim')} not in this export: ${leftOut.join(', ')}\n`,
+    );
   return 0;
+}
+
+/**
+ * A path as shown to the user: relative to the current directory, with `/`.
+ */
+const shownPath = (path: string) =>
+  (relative(process.cwd(), path) || path).split(sep).join('/');
+
+/**
+ * The Markdown at the paths --in gives, each file once, and what can't be
+ * read. In a directory, files that an export wrote are left out: they name
+ * withdrawn claims on purpose. A file named itself is always read.
+ */
+function markdownAt(paths: string[]): {
+  files: FormatFile[];
+  problems: string[];
+} {
+  const files = new Map<string, string>();
+  const problems = new Set<string>();
+  for (const given of paths) {
+    const path = resolve(given);
+    if (!existsSync(path)) throw new UsageError(`--in ${given} does not exist`);
+    if (!statSync(path).isDirectory()) {
+      try {
+        const text = decodeUtf8(readFileSync(path));
+        if (text === undefined) problems.add(`${shownPath(path)}: not UTF-8`);
+        else files.set(shownPath(path), text);
+      } catch (e) {
+        problems.add(`${shownPath(path)}: ${errorMessage(e)}`);
+      }
+      continue;
+    }
+    const tree = readTree(path, (p) => /\.md$/i.test(p));
+    for (const f of converting(() => withoutExports(path, tree.files)))
+      files.set(shownPath(join(path, f.path)), f.text);
+    for (const p of tree.problems)
+      problems.add(`${shownPath(join(path, p.path))}: ${p.reason}`);
+  }
+  return {
+    files: [...files].map(([path, text]) => ({ path, text })),
+    problems: [...problems],
+  };
+}
+
+/**
+ * mentions: check that the claim ids named in Markdown are settled claims.
+ */
+async function mentionsCommand(args: Args): Promise<number> {
+  const paths = args.flags.get('in') ?? [];
+  if (!paths.length) throw new UsageError('--in is required');
+  const loc = ledgerLocation(args);
+  const { registry, mentionPattern } = await loadConfig(args, loc);
+  if (mentionPattern === undefined)
+    throw new SetupError(
+      'mentions needs a pattern for claim ids in the config, such as "mentions": { "pattern": "BILLING-[A-Z]+-\\\\d+" }',
+    );
+  const { files, problems: unread } = markdownAt(paths);
+  if (!files.length && !unread.length)
+    throw new UsageError(
+      `--in ${paths.join(', ')}: no Markdown to check (files an export wrote don't count)`,
+    );
+  const loaded = load(loc.path);
+  const view = await readLedger(loaded.ledger, { modules: registry });
+  const problems = ledgerProblems(loaded, view);
+  if (problems.length)
+    refuseWith(
+      'the ledger has problems; fix them before checking what names its claims',
+      problems,
+    );
+  const result = checkMentions(view, mentionPattern, files);
+  const lines = [
+    ...unread,
+    ...result.problems.map((p) => `${p.path}:${p.line}: ${p.id} ${p.reason}`),
+  ];
+  process.stdout.write(
+    [
+      `${lines.length ? 'FAIL' : 'PASS'}  ${view.namespace}: ${count(result.mentions, 'mention')} of ${count(result.ids, 'id')} in ${count(files.length, 'file')}`,
+      ...lines.map((l) => `  ${printable(l)}`),
+      '',
+    ].join('\n'),
+  );
+  return lines.length ? 1 : 0;
 }
 
 const count = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
@@ -2254,6 +2419,7 @@ async function main(argv: string[]): Promise<number> {
   if (args.command === 'append') return appendCommand(args);
   if (args.command === 'reject') return rejectCommand(args);
   if (args.command === 'export') return exportCommand(args);
+  if (args.command === 'mentions') return mentionsCommand(args);
   if (args.command === 'import') return importCommand(args);
   throw new UsageError(`unknown command ${args.command}`);
 }

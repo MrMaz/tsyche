@@ -152,4 +152,22 @@ export {
   type ImportState,
   type ImportStatus,
 } from './importing';
-export { EXPORT_MANIFEST, readTree, writeExport } from './format-files';
+export {
+  EXPORT_MANIFEST,
+  readTree,
+  withoutExports,
+  writeExport,
+} from './format-files';
+export {
+  exportView,
+  leftOutDependencies,
+  type ExportViewOptions,
+} from './export-view';
+export {
+  checkMentions,
+  mentionPatternProblem,
+  mentionsIn,
+  type Mention,
+  type MentionProblem,
+  type MentionsResult,
+} from './mentions';

@@ -1,7 +1,8 @@
 import type { CaseOutcome, CoversRun } from './covers-run';
 import { head } from './digest';
 import { resolveCover } from './evidence';
-import { errorMessage, isObject } from './guards';
+import { isObject } from './guards';
+import { idRegex } from './id-regex';
 import { mirrorStatus } from './mirrors';
 import {
   type AssuranceModule,
@@ -177,21 +178,12 @@ export function groupFunction(
 ): (id: string, content: ClaimContent | undefined) => string | undefined {
   if (groupBy === undefined) return () => undefined;
   if (groupBy.startsWith('id:')) {
-    const source = groupBy.slice(3);
-    if (!source)
-      throw new GroupByError(
-        '--group-by id: needs a regex, such as id:^([^-]+)',
-      );
-    let re: RegExp;
-    try {
-      re = new RegExp(source);
-    } catch (e) {
-      throw new GroupByError(
-        `--group-by ${groupBy}: not a valid regex: ${errorMessage(e)}`,
-      );
-    }
+    const parsed = idRegex(groupBy);
+    if (parsed.problem !== undefined)
+      throw new GroupByError(`--group-by ${parsed.problem}`);
+    const { regex } = parsed;
     return (id) => {
-      const m = id.match(re);
+      const m = id.match(regex);
       return m ? (m[1] ?? m[0]) : undefined;
     };
   }

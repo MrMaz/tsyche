@@ -97,7 +97,10 @@ export interface FormatModule {
   digestVersion?: number;
   /**
    * The ledger as files. MUST be deterministic. `previous` holds the files
-   * the last export wrote, as they are now, by path.
+   * the last export wrote, as they are now, by path; those not returned again
+   * are deleted. `view.claims` holds only the claims to export, without their
+   * subjects if those are left out; the rest of the view isn't narrowed. A
+   * `dependsOn` may name a claim that isn't there.
    */
   export?(
     view: LedgerView,
