@@ -76,9 +76,23 @@ export default tseslint.config(
     },
   },
 
+  // No type assertions: narrow a value by checking it (`as const` is still allowed).
+  {
+    files: ['packages/assurance-ledger/src/**/*.ts'],
+    rules: {
+      '@typescript-eslint/consistent-type-assertions': [
+        'error',
+        { assertionStyle: 'never' },
+      ],
+      '@typescript-eslint/no-non-null-assertion': 'error',
+    },
+  },
+
   {
     files: ['**/*.spec.ts', '**/__tests__/**/*.ts'],
     rules: {
+      '@typescript-eslint/consistent-type-assertions': 'off',
+      '@typescript-eslint/no-non-null-assertion': 'off',
       '@typescript-eslint/no-explicit-any': 'off',
       'jsdoc/require-jsdoc': 'off',
     },

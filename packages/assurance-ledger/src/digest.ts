@@ -6,9 +6,9 @@ import type {
   DecisionRecord,
   Digest,
   Head,
-  Ledger,
   LedgerRecord,
   StatementRecord,
+  UncheckedLedger,
 } from './types';
 
 /**
@@ -66,7 +66,7 @@ export function recordDigest(record: LedgerRecord): Digest {
 /**
  * The head of an empty ledger: digest of `[assuranceLedger, namespace]` (core §4).
  */
-export function emptyHead(assuranceLedger: string, namespace: string): Head {
+export function emptyHead(assuranceLedger: unknown, namespace: unknown): Head {
   return digest([assuranceLedger, namespace]);
 }
 
@@ -77,9 +77,10 @@ export function nextHead(previous: Head, record: unknown): Head {
   return digest([previous, record]);
 }
 
-type HeadInput = Pick<Ledger, 'assuranceLedger' | 'namespace'> & {
-  records: readonly unknown[];
-};
+type HeadInput = Pick<
+  UncheckedLedger,
+  'assuranceLedger' | 'namespace' | 'records'
+>;
 
 /**
  * The head at every point: index 0 is the empty ledger, index k the head

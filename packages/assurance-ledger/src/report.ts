@@ -1,6 +1,7 @@
 import type { CaseOutcome, CoversRun } from './covers-run';
 import { head } from './digest';
 import { resolveCover } from './evidence';
+import { errorMessage, isObject } from './guards';
 import { mirrorStatus } from './mirrors';
 import {
   type AssuranceModule,
@@ -153,8 +154,8 @@ const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 function at(value: unknown, path: string): unknown {
   let v = value;
   for (const key of path.split('.')) {
-    if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
-    v = (v as Record<string, unknown>)[key];
+    if (!isObject(v)) return undefined;
+    v = v[key];
   }
   return v;
 }
@@ -186,7 +187,7 @@ export function groupFunction(
       re = new RegExp(source);
     } catch (e) {
       throw new GroupByError(
-        `--group-by ${groupBy}: not a valid regex: ${(e as Error).message}`,
+        `--group-by ${groupBy}: not a valid regex: ${errorMessage(e)}`,
       );
     }
     return (id) => {
@@ -210,8 +211,8 @@ export function groupFunction(
 export function extLabels(ext: Ext | undefined): string[] {
   const out: string[] = [];
   const walk = (v: unknown, path: string) => {
-    if (v && typeof v === 'object' && !Array.isArray(v)) {
-      for (const [k, x] of Object.entries(v as Record<string, unknown>))
+    if (isObject(v)) {
+      for (const [k, x] of Object.entries(v))
         walk(x, path ? `${path}.${k}` : k);
     } else if (Array.isArray(v)) out.push(`${path}=${v.map(scalar).join(',')}`);
     else out.push(`${path}=${scalar(v)}`);

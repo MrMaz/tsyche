@@ -19,21 +19,25 @@ import { pathToFileURL } from 'node:url';
 
 import {
   AuthoringError,
+  type DecisionDraftInput,
   DuplicateFindingError,
   PLACEHOLDER,
   draftDecision,
   draftFinding,
   draftProposal,
+  draftRejection,
   placeholderPaths,
   proposalContent,
   recordFileName,
   recordTime,
+  sponsorStatement,
 } from './authoring';
 import { builtinModules } from './bindings';
 import { buildBrief } from './brief';
 import { changedPaths, locatorsForPaths } from './changed';
 import {
   type CheckOptions,
+  type CheckOutcome,
   checkLedger,
   formFailures,
   missingModules,
@@ -43,9 +47,11 @@ import { decisionDigest, head } from './digest';
 import {
   type EvidenceProfile,
   checkEvidence,
+  isProfileList,
   profileProblems,
   renderEvidence,
 } from './evidence';
+import { errorMessage, isObject } from './guards';
 import { parseJsonDetailed } from './json';
 import {
   type LoadedLedger,
@@ -67,15 +73,21 @@ import {
   groupFunction,
   renderReportMarkdown,
 } from './report';
-import { validateBrief, validateCheckerResult, validateRecord } from './schema';
+import {
+  type SchemaResult,
+  validateBrief,
+  validateCheckerResult,
+  validateDecision,
+  validateStatement,
+} from './schema';
 import { validateEvidenceResult } from './schemas-extra';
 import type {
+  Approval,
   Brief,
   CheckerResult,
-  DecisionRecord,
   Failure,
-  Ledger,
   LedgerRecord,
+  UncheckedLedger,
 } from './types';
 
 const USAGE = `assurance-ledger: Assurance Ledger Core v0.1 (draft) tools
@@ -100,10 +112,12 @@ Usage:
   assurance-ledger new finding --id <ID> --by <principal> --stance notes|opposes [--about <CLAIM>]
                          --content <text> [--fingerprint <fp>] [--at <date-time>] [--ledger <dir>]
   assurance-ledger accept --draft <file> --principal <human id> [--ledger <dir>] [--config <file> | --no-config]
-  assurance-ledger append --draft <file> [--ledger <dir>] [--config <file> | --no-config]
+  assurance-ledger append --draft <file> [--principal <human id>] [--ledger <dir>] [--config <file> | --no-config]
+  assurance-ledger reject --id <ID> --statement <PROPOSAL>... --principal <human id> --reason <text>
+                         [--title <text>] [--at <date-time>] [--ledger <dir>] [--config <file> | --no-config]
 
 --ledger     a ledger directory (.assurance, or a directory containing one) or a
-             single-file ledger. Default: ./.assurance. new, accept and append need a directory.
+             single-file ledger. Default: ./.assurance. new, accept, append and reject need a directory.
 --config     config.json (data: { builtins?: boolean, evidence?: { resolveSubjects?: boolean } })
              or an ES module exporting { modules?: [...], profiles?: [...], builtins?: boolean,
              evidence?: {...} }. Default: config.json, else config.mjs, in the ledger directory
@@ -142,15 +156,17 @@ Usage:
 --by         the statement's author; must be on the roster.
 --about      the claim concerned; required with --stance opposes.
 --draft      accept, append: the draft file to add.
---principal  accept: the human on the roster who accepts the decision.
+--principal  accept, reject: the human on the roster who accepts the decision.
+             append: the human who sponsors an agent's or service's proposal (required for one).
+--statement  reject: an open proposal to decline; repeatable. One decision declines them all.
 
 Drafts are written to <ledger dir>/drafts/, which the loader ignores. accept and append
 never edit existing records: they validate the draft, append it as the next numbered
-file in ledger/ and delete the draft.
+file in ledger/ and delete the draft. reject adds its decision directly, with no draft.
 
 Exit codes: 0 pass, 1 the ledger or the evidence fails (check, evidence), has problems
-(brief, head, report), or a draft is refused (new, accept, append); 2 usage, load,
-configuration or internal error.`;
+(brief, head, report), or a record is refused (new, accept, append, reject); 2 usage,
+load, configuration or internal error.`;
 
 /**
  * Exit 2, with usage.
@@ -190,6 +206,7 @@ const VALUE_FLAGS = new Set([
   'content',
   'reason',
   'stance',
+  'statement',
   'fingerprint',
   'draft',
   'principal',
@@ -289,7 +306,19 @@ const ALLOWED: Record<string, string[]> = {
     'help',
   ],
   accept: ['ledger', 'draft', 'principal', 'config', 'no-config', 'help'],
-  append: ['ledger', 'draft', 'config', 'no-config', 'help'],
+  append: ['ledger', 'draft', 'principal', 'config', 'no-config', 'help'],
+  reject: [
+    'ledger',
+    'id',
+    'at',
+    'title',
+    'statement',
+    'principal',
+    'reason',
+    'config',
+    'no-config',
+    'help',
+  ],
 };
 const HEAD = /^sha256:[a-f0-9]{64}$/;
 
@@ -468,68 +497,54 @@ function resolveOutside(
   );
 }
 
+const optionalFunction = (value: unknown) =>
+  value === undefined || typeof value === 'function';
+
+/**
+ * What stops a value from being a module, or undefined if it is one.
+ */
+function moduleProblem(m: unknown): string | undefined {
+  if (!isObject(m)) return ' is not an object';
+  const { kind, id, version } = m;
+  if (kind !== 'binding' && kind !== 'proof-scheme' && kind !== 'other')
+    return ': kind must be binding, proof-scheme or other';
+  if (typeof id !== 'string' || !/^[a-z][a-z0-9-]*$/.test(id))
+    return ': id must be a module id such as files';
+  if (typeof version !== 'string' || !/^[0-9][A-Za-z0-9.+-]*$/.test(version))
+    return ` (${id}): version must be a version such as 0.1`;
+  if (kind === 'proof-scheme' && typeof m.verify !== 'function')
+    return ` (${id}): a proof scheme needs a verify function`;
+  if (kind !== 'binding') return undefined;
+  if (
+    !Array.isArray(m.schemes) ||
+    !m.schemes.every((s) => typeof s === 'string')
+  )
+    return ` (${id}): a binding needs a schemes array of strings`;
+  if (typeof m.matches !== 'function')
+    return ` (${id}): a binding needs a matches function`;
+  for (const name of ['readMirror', 'compare', 'locatorsForPath', 'resolves'])
+    if (!optionalFunction(m[name]))
+      return ` (${id}): ${name} must be a function`;
+  return undefined;
+}
+
+/**
+ * Whether a value is a module: {@link moduleProblem} finds nothing wrong with it.
+ */
+function isModule(m: unknown): m is AssuranceModule {
+  return moduleProblem(m) === undefined;
+}
+
 /**
  *
  */
 function validateModules(list: unknown, from: string): AssuranceModule[] {
   if (!Array.isArray(list))
     throw new SetupError(`${from}: modules must be an array`);
-  list.forEach((m, i) => {
-    const where = `${from}: modules[${i}]`;
-    if (!m || typeof m !== 'object')
-      throw new SetupError(`${where} is not an object`);
-    const mod = m as Record<string, unknown>;
-    if (!['binding', 'proof-scheme', 'other'].includes(mod.kind as string))
-      throw new SetupError(
-        `${where}: kind must be binding, proof-scheme or other`,
-      );
-    if (typeof mod.id !== 'string' || !/^[a-z][a-z0-9-]*$/.test(mod.id))
-      throw new SetupError(`${where}: id must be a module id such as files`);
-    if (
-      typeof mod.version !== 'string' ||
-      !/^[0-9][A-Za-z0-9.+-]*$/.test(mod.version)
-    )
-      throw new SetupError(
-        `${where} (${mod.id}): version must be a version such as 0.1`,
-      );
-    if (mod.kind === 'binding') {
-      if (
-        !Array.isArray(mod.schemes) ||
-        !mod.schemes.every((s) => typeof s === 'string')
-      )
-        throw new SetupError(
-          `${where} (${mod.id}): a binding needs a schemes array of strings`,
-        );
-      if (typeof mod.matches !== 'function')
-        throw new SetupError(
-          `${where} (${mod.id}): a binding needs a matches function`,
-        );
-      if (mod.readMirror !== undefined && typeof mod.readMirror !== 'function')
-        throw new SetupError(
-          `${where} (${mod.id}): readMirror must be a function`,
-        );
-      if (mod.compare !== undefined && typeof mod.compare !== 'function')
-        throw new SetupError(
-          `${where} (${mod.id}): compare must be a function`,
-        );
-      if (
-        mod.locatorsForPath !== undefined &&
-        typeof mod.locatorsForPath !== 'function'
-      )
-        throw new SetupError(
-          `${where} (${mod.id}): locatorsForPath must be a function`,
-        );
-      if (mod.resolves !== undefined && typeof mod.resolves !== 'function')
-        throw new SetupError(
-          `${where} (${mod.id}): resolves must be a function`,
-        );
-    }
-    if (mod.kind === 'proof-scheme' && typeof mod.verify !== 'function')
-      throw new SetupError(
-        `${where} (${mod.id}): a proof scheme needs a verify function`,
-      );
+  return list.map((m: unknown, i) => {
+    if (isModule(m)) return m;
+    throw new SetupError(`${from}: modules[${i}]${moduleProblem(m)}`);
   });
-  return list as AssuranceModule[];
 }
 
 /**
@@ -550,41 +565,42 @@ interface LoadedConfig {
  */
 function evidenceConfig(value: unknown, from: string): EvidenceConfig {
   if (value === undefined) return {};
-  if (!value || typeof value !== 'object' || Array.isArray(value))
+  if (!isObject(value))
     throw new SetupError(`${from}: evidence must be an object`);
-  const e = value as Record<string, unknown>;
-  for (const k of Object.keys(e))
+  for (const k of Object.keys(value))
     if (k !== 'resolveSubjects')
       throw new SetupError(
         `${from}: evidence.${k} is not an option (resolveSubjects)`,
       );
-  if (e.resolveSubjects !== undefined && typeof e.resolveSubjects !== 'boolean')
+  const { resolveSubjects } = value;
+  if (resolveSubjects === undefined) return {};
+  if (typeof resolveSubjects !== 'boolean')
     throw new SetupError(
       `${from}: evidence.resolveSubjects must be true or false`,
     );
-  return e.resolveSubjects !== undefined
-    ? { resolveSubjects: e.resolveSubjects }
-    : {};
+  return { resolveSubjects };
 }
 
 /**
  *
  */
 async function importModule(path: string): Promise<Record<string, unknown>> {
+  let ns: unknown;
   try {
-    return (await import(pathToFileURL(path).href)) as Record<string, unknown>;
+    ns = await import(pathToFileURL(path).href);
   } catch (e) {
-    throw new SetupError(`${path}: cannot load: ${(e as Error).message}`);
+    throw new SetupError(`${path}: cannot load: ${errorMessage(e)}`);
   }
+  if (!isObject(ns)) throw new SetupError(`${path}: exports nothing`);
+  return ns;
 }
 
 /**
  *
  */
 function validProfiles(list: unknown, from: string): EvidenceProfile[] {
-  const problems = profileProblems(list, `${from}: profiles`);
-  if (problems.length) throw new SetupError(problems.join('; '));
-  return list as EvidenceProfile[];
+  if (isProfileList(list)) return list;
+  throw new SetupError(profileProblems(list, `${from}: profiles`).join('; '));
 }
 
 /**
@@ -604,11 +620,8 @@ async function loadConfig(args: Args, loc: Location): Promise<LoadedConfig> {
   const root = loc.top ?? process.cwd();
   if (configPath.endsWith('.json')) {
     // data only: never executed, so a change under review can't run code through it
-    const config = readJsonFile(configPath, 'config') as Record<
-      string,
-      unknown
-    > | null;
-    if (!config || typeof config !== 'object' || Array.isArray(config))
+    const config = readJsonFile(configPath, 'config');
+    if (!isObject(config))
       throw new SetupError(`${configPath}: must be a JSON object`);
     for (const k of Object.keys(config)) {
       if (k === 'modules' || k === 'profiles')
@@ -631,13 +644,12 @@ async function loadConfig(args: Args, loc: Location): Promise<LoadedConfig> {
     };
   }
   const ns = await importModule(configPath);
-  const config = ((ns.default as Record<string, unknown> | undefined) ??
-    ns) as {
-    modules?: unknown;
-    builtins?: unknown;
-    profiles?: unknown;
-    evidence?: unknown;
-  };
+  // a default export is the config, whatever it is: a wrong one must not pass for none
+  const config = 'default' in ns ? ns.default : ns;
+  if (!isObject(config))
+    throw new SetupError(
+      `${configPath}: must export an object with modules, profiles, builtins or evidence`,
+    );
   if (config.builtins !== undefined && typeof config.builtins !== 'boolean')
     throw new SetupError(`${configPath}: builtins must be true or false`);
   const modules =
@@ -768,7 +780,7 @@ function failureLine(f: Failure): string {
  */
 function summarize(
   result: CheckerResult,
-  ledger: Ledger,
+  ledger: UncheckedLedger,
   changeCount: number,
   notes: string[],
 ): string {
@@ -815,12 +827,11 @@ function renderBrief(b: Brief): string {
       : '';
   out.push(`\nClaims (${b.claims.length})`);
   for (const c of b.claims) {
-    const first = c.ext?.assurance as
-      | { firstDecision?: string; firstDecisionAt?: string }
-      | undefined;
-    const firstNote = first?.firstDecision
-      ? `  first settled by ${first.firstDecision} ${first.firstDecisionAt ?? ''}`.trimEnd()
-      : '';
+    const { firstDecision, firstDecisionAt } = c.ext?.assurance ?? {};
+    const firstNote =
+      typeof firstDecision === 'string'
+        ? `  first settled by ${firstDecision} ${typeof firstDecisionAt === 'string' ? firstDecisionAt : ''}`.trimEnd()
+        : '';
     out.push(
       `  ${c.claim}  [${c.decision} ${c.decisionAt}]${firstNote}${c.withdrawn ? '  WITHDRAWN' : ''}${c.mirror ? `  mirror: ${c.mirror}` : ''}`,
     );
@@ -1004,18 +1015,29 @@ async function check(args: Args): Promise<number> {
 }
 
 /**
- * The decisions among the records a change adds: id, title, and who accepted each.
+ * The decisions among the records a change adds: id, title, and who accepted
+ * each. The records may be malformed (a failure of the check says so), so this
+ * lists what each does say.
  */
 function addedDecisions(
-  change: readonly LedgerRecord[],
+  change: readonly unknown[],
 ): { id: string; title?: string; acceptedBy: string[] }[] {
-  return change
-    .filter((r): r is DecisionRecord => r.type === 'decision')
-    .map((d) => ({
-      id: d.id,
-      ...(d.title !== undefined ? { title: d.title } : {}),
-      acceptedBy: (d.acceptedBy ?? []).map((a) => a.principal),
-    }));
+  return change.flatMap((r) => {
+    if (!isObject(r) || r.type !== 'decision' || typeof r.id !== 'string')
+      return [];
+    const acceptances: unknown[] = Array.isArray(r.acceptedBy)
+      ? r.acceptedBy
+      : [];
+    return [
+      {
+        id: r.id,
+        ...(typeof r.title === 'string' ? { title: r.title } : {}),
+        acceptedBy: acceptances.flatMap((a) =>
+          isObject(a) && typeof a.principal === 'string' ? [a.principal] : [],
+        ),
+      },
+    ];
+  });
 }
 
 /**
@@ -1042,7 +1064,7 @@ async function brief(args: Args): Promise<number> {
     try {
       paths = changedPaths(loc.top, baseSha);
     } catch (e) {
-      throw new SetupError(`--changed: ${(e as Error).message}`);
+      throw new SetupError(`--changed: ${errorMessage(e)}`);
     }
   }
   const registry = await loadModules(args, loc);
@@ -1232,7 +1254,7 @@ async function evidenceCommand(args: Args): Promise<number> {
       `internal error: the evidence result does not validate against its schema: ${valid.errors.join('; ')}`,
     );
   process.stdout.write(
-    `${args.bools.has('json') ? JSON.stringify(result, null, 2) : renderEvidence(result, loaded.ledger.namespace)}\n`,
+    `${args.bools.has('json') ? JSON.stringify(result, null, 2) : renderEvidence(result, view.namespace)}\n`,
   );
 
   let reportOk = true;
@@ -1341,7 +1363,7 @@ function readJsonFile(path: string, what: string): unknown {
   try {
     parsed = parseJsonDetailed(readFileSync(file, 'utf8'));
   } catch (e) {
-    throw new SetupError(`${what}: ${file}: ${(e as Error).message}`);
+    throw new SetupError(`${what}: ${file}: ${errorMessage(e)}`);
   }
   if (parsed.issues.length)
     throw new SetupError(
@@ -1425,6 +1447,8 @@ function draftTime(args: Args): string {
   }
 }
 
+type StatementAnswer = NonNullable<DecisionDraftInput['answers']>[number];
+
 /**
  *
  */
@@ -1446,15 +1470,15 @@ async function newDecision(args: Args): Promise<number> {
       : readJsonFile(source, `--settle ${claim}`);
     return { claim, content };
   });
-  const answers = (args.flags.get('answer') ?? []).map((v) => {
+  const answers = (args.flags.get('answer') ?? []).map((v): StatementAnswer => {
     const m = /^([^=]+)=(accepted|declined)(?::([\s\S]*))?$/.exec(v);
-    if (!m)
+    if (!m || (m[2] !== 'accepted' && m[2] !== 'declined'))
       throw new UsageError(
         `--answer takes <STATEMENT>=accepted[:<reason>] or <STATEMENT>=declined[:<reason>], not ${v}`,
       );
     return {
       statement: m[1],
-      outcome: m[2] as 'accepted' | 'declined',
+      outcome: m[2],
       ...(m[3] ? { reason: m[3] } : {}),
     };
   });
@@ -1552,119 +1576,262 @@ function refuseWith(what: string, failures: Failure[]): never {
 }
 
 /**
- * accept (a decision, adding the acceptance) or append (a statement): validate, append as the next file, delete the draft.
+ * A ledger that passes its check, ready for one more record.
  */
-async function commitDraft(
-  args: Args,
-  mode: 'accept' | 'append',
-): Promise<number> {
-  const draftPath = resolve(required(args, 'draft'));
-  const principal = mode === 'accept' ? required(args, 'principal') : undefined;
+interface OpenLedger {
+  dir: string;
+  loaded: LoadedLedger;
+  registry: ModuleRegistry;
+  view: LedgerView;
+}
+
+/**
+ * Load the ledger to add a record to; refused if it already fails its check.
+ */
+async function openLedger(args: Args): Promise<OpenLedger> {
   const { loc, dir } = ledgerDir(args);
-  if (!existsSync(draftPath))
-    throw new UsageError(`draft not found: ${draftPath}`);
   const registry = await loadModules(args, loc);
   const loaded = load(loc.path);
-
-  const before = await checkLedger(loaded.ledger, {
+  const { result, view } = await checkLedger(loaded.ledger, {
     modules: registry,
     issues: loaded.issues,
   });
-  if (!before.result.pass)
+  if (!result.pass)
     refuseWith(
       'the ledger already fails its check; fix it before adding to it',
-      before.result.failures,
+      result.failures,
     );
+  return { dir, loaded, registry, view };
+}
 
-  let parsed;
-  try {
-    parsed = parseJsonDetailed(readFileSync(draftPath, 'utf8'));
-  } catch (e) {
-    throw new RefusedError(`${draftPath}: ${(e as Error).message}`);
-  }
-  if (parsed.issues.length)
-    throw new RefusedError(
-      `${draftPath}: not I-JSON: ${parsed.issues.map((i) => `${i.pointer || '/'} ${i.reason}`).join('; ')}`,
-    );
-  const draft = parsed.value as Record<string, unknown> | null;
-  if (!draft || typeof draft !== 'object' || Array.isArray(draft))
-    throw new RefusedError(`${draftPath}: not a record`);
-  if (mode === 'accept' && draft.type !== 'decision')
-    throw new RefusedError(
-      `${draftPath} is not a decision; append statements with assurance-ledger append`,
-    );
-  if (mode === 'append' && draft.type !== 'statement')
-    throw new RefusedError(
-      `${draftPath} is not a statement; decisions are added with assurance-ledger accept`,
-    );
-  const todo = placeholderPaths(draft);
-  if (todo.length)
-    throw new RefusedError(
-      `${draftPath} still has placeholders (${PLACEHOLDER}) at ${todo.join(', ')}; write them first`,
-    );
+/**
+ * A record the schema accepts, or a refusal naming `what`.
+ */
+function validRecord<T>(result: SchemaResult<T>, what: string): T {
+  if (result.valid) return result.value;
+  throw new RefusedError(
+    `${what} does not validate against the schema: ${result.errors.slice(0, 8).join('; ')}`,
+  );
+}
 
-  let record: LedgerRecord;
-  if (mode === 'accept') {
-    if ('acceptedBy' in draft)
-      throw new RefusedError(
-        `${draftPath} already has acceptedBy; a draft is accepted only by this command`,
-      );
-    const digest = decisionDigest(draft);
-    record = {
-      ...(draft as unknown as DecisionRecord),
-      acceptedBy: [{ principal: principal as string, digest }],
-    };
-  } else {
-    record = draft as unknown as LedgerRecord;
-  }
-  const schema = validateRecord(record);
-  if (!schema.valid)
-    throw new RefusedError(
-      `${draftPath} does not validate against the schema: ${schema.errors.slice(0, 8).join('; ')}`,
-    );
+/**
+ * Append a record as the next numbered file, if the ledger still passes with
+ * it. `guard` may refuse it, given the ledger as it would be. Returns the
+ * file's path, as shown.
+ */
+async function addRecord(
+  { dir, loaded, registry }: OpenLedger,
+  record: LedgerRecord,
+  what: string,
+  guard?: (after: CheckOutcome) => void,
+): Promise<string> {
   const after = await checkLedger(
     { ...loaded.ledger, records: [...loaded.ledger.records, record] },
     { base: loaded.ledger, modules: registry, issues: loaded.issues },
   );
   if (!after.result.pass)
     refuseWith(
-      `${basename(draftPath)} would make the ledger fail its check`,
+      `${what} would make the ledger fail its check`,
       after.result.failures,
     );
+  guard?.(after);
 
   // A new record follows the ledger's layout; a ledger with no records yet
   // starts with range folders.
   const name = recordFileName(
     (loaded.files ?? []).map((f) => basename(f)),
-    record as unknown as Parameters<typeof recordFileName>[1],
+    record,
   );
   const ledgerFolder =
     loaded.layout === 'flat'
       ? join(dir, 'ledger')
       : join(dir, 'ledger', recordFolderFor(name));
   mkdirSync(ledgerFolder, { recursive: true });
-  writeFileSync(
-    join(ledgerFolder, name),
-    `${JSON.stringify(record, null, 2)}\n`,
-    { flag: 'wx' },
+  const file = join(ledgerFolder, name);
+  writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`, { flag: 'wx' });
+  return relative(process.cwd(), file) || name;
+}
+
+/**
+ * The acceptance of a decision draft by `principal`.
+ */
+function acceptance(draft: object, principal: string): Approval {
+  return { principal, digest: decisionDigest({ ...draft }) };
+}
+
+const acceptanceNote = ({ principal, digest }: Approval) =>
+  `note: this acceptance is attribution, not proof: it records that ${principal} accepted digest ${digest}. Review of the pull request that adds this file is the guarantee.\n`;
+
+/**
+ * Read a draft file: a JSON object.
+ */
+function readDraft(draftPath: string): Record<string, unknown> {
+  let parsed;
+  try {
+    parsed = parseJsonDetailed(readFileSync(draftPath, 'utf8'));
+  } catch (e) {
+    throw new RefusedError(`${draftPath}: ${errorMessage(e)}`);
+  }
+  if (parsed.issues.length)
+    throw new RefusedError(
+      `${draftPath}: not I-JSON: ${parsed.issues.map((i) => `${i.pointer || '/'} ${i.reason}`).join('; ')}`,
+    );
+  if (!isObject(parsed.value))
+    throw new RefusedError(`${draftPath}: not a record`);
+  return parsed.value;
+}
+
+/**
+ * Refuse a draft that still has placeholders.
+ */
+function refusePlaceholders(draftPath: string, draft: unknown): void {
+  const todo = placeholderPaths(draft);
+  if (todo.length)
+    throw new RefusedError(
+      `${draftPath} still has placeholders (${PLACEHOLDER}) at ${todo.join(', ')}; write them first`,
+    );
+}
+
+/**
+ * Refuse a proposal that neither a human wrote nor a human sponsored. This is
+ * a rule of `append`, not an invariant: `check` passes such a proposal.
+ */
+function requireSponsor({ view }: CheckOutcome, id: string): void {
+  const s = view.statements.get(id);
+  if (!s || s.record.stance !== 'proposes') return;
+  if (s.tier === 'human' || s.tier === 'assisted') return;
+  const { by, approvedBy } = s.record;
+  const what = `proposal ${id} by ${by}`;
+  if (by === 'unknown')
+    throw new RefusedError(
+      `${what}: a proposal with no known author can't be sponsored; name an author on the roster, or keep it as a draft`,
+    );
+  if (s.tier === 'unattributed')
+    throw new RefusedError(
+      `${what} reads as unattributed: the ledger requires a proof of its author, and it has none that verifies`,
+    );
+  if (approvedBy)
+    throw new RefusedError(
+      `${what} needs a human sponsor, and no approval in approvedBy counts: each must be by a human on the roster and carry the statement's digest, with a proof if the ledger requires one`,
+    );
+  throw new RefusedError(
+    `${what} needs a human sponsor; pass --principal <human id>, or keep it as a draft`,
+  );
+}
+
+/**
+ * What `accept` and `append` start from: the ledger, and the draft --draft
+ * names, which must be of the type the command adds and have no placeholder left.
+ */
+async function openDraft(
+  args: Args,
+  draftPath: string,
+  type: LedgerRecord['type'],
+  otherwise: string,
+): Promise<{
+  target: OpenLedger;
+  draft: Record<string, unknown>;
+}> {
+  ledgerDir(args); // a usage error comes before a missing draft
+  if (!existsSync(draftPath))
+    throw new UsageError(`draft not found: ${draftPath}`);
+  const target = await openLedger(args);
+  const draft = readDraft(draftPath);
+  if (draft.type !== type)
+    throw new RefusedError(`${draftPath} is not a ${type}; ${otherwise}`);
+  refusePlaceholders(draftPath, draft);
+  return { target, draft };
+}
+
+/**
+ * accept: add a decision with its acceptance as the next file, and delete the draft.
+ */
+async function acceptCommand(args: Args): Promise<number> {
+  const draftPath = resolve(required(args, 'draft'));
+  const principal = required(args, 'principal');
+  const { target, draft } = await openDraft(
+    args,
+    draftPath,
+    'decision',
+    'append statements with assurance-ledger append',
+  );
+  if ('acceptedBy' in draft)
+    throw new RefusedError(
+      `${draftPath} already has acceptedBy; a draft is accepted only by this command`,
+    );
+  const accepted = acceptance(draft, principal);
+  const record = validRecord(
+    validateDecision({ ...draft, acceptedBy: [accepted] }),
+    draftPath,
+  );
+  const shown = await addRecord(target, record, draftPath);
+  unlinkSync(draftPath);
+  process.stdout.write(
+    `accepted ${record.id} by ${principal}: appended ${shown}, removed the draft\n${acceptanceNote(accepted)}`,
+  );
+  return 0;
+}
+
+/**
+ * append: add a statement, with a proposal's sponsor if one is given, as the next file, and delete the draft.
+ */
+async function appendCommand(args: Args): Promise<number> {
+  const draftPath = resolve(required(args, 'draft'));
+  const sponsor = args.flags.has('principal')
+    ? required(args, 'principal')
+    : undefined;
+  const { target, draft } = await openDraft(
+    args,
+    draftPath,
+    'statement',
+    'decisions are added with assurance-ledger accept',
+  );
+  const statement = validRecord(validateStatement(draft), draftPath);
+  const record =
+    sponsor === undefined
+      ? statement
+      : authoring(() => sponsorStatement(target.view, statement, sponsor));
+  const shown = await addRecord(target, record, draftPath, (after) =>
+    requireSponsor(after, record.id),
   );
   unlinkSync(draftPath);
-  const shown = relative(process.cwd(), join(ledgerFolder, name)) || name;
-  if (mode === 'accept') {
-    process.stdout.write(
-      `accepted ${record.id} by ${principal}: appended ${shown}, removed the draft\n`,
-    );
-    process.stdout.write(
-      `note: this acceptance is attribution, not proof: it records that ${principal} accepted digest ${(record as DecisionRecord).acceptedBy[0].digest}. Review of the pull request that adds this file is the guarantee.\n`,
-    );
-  } else {
-    process.stdout.write(
-      `appended ${record.id}: ${shown}, removed the draft\n`,
-    );
-    process.stdout.write(
-      "note: the statement's author is attribution, not proof. Review of the pull request that adds this file is the guarantee.\n",
-    );
-  }
+  process.stdout.write(
+    `appended ${record.id}${sponsor !== undefined ? ` (sponsored by ${sponsor})` : ''}: ${shown}, removed the draft\n` +
+      `note: the statement's author${sponsor !== undefined ? ' and sponsor are' : ' is'} attribution, not proof. Review of the pull request that adds this file is the guarantee.\n`,
+  );
+  return 0;
+}
+
+/**
+ * reject: decline open proposals with one accepted decision, added directly.
+ */
+async function rejectCommand(args: Args): Promise<number> {
+  const id = required(args, 'id');
+  const statements = args.flags.get('statement') ?? [];
+  if (!statements.length) throw new UsageError('--statement is required');
+  const principal = required(args, 'principal');
+  const reason = required(args, 'reason');
+  const title = one(args, 'title');
+  const at = draftTime(args);
+  const target = await openLedger(args);
+  const draft = authoring(() =>
+    draftRejection(target.view, {
+      id,
+      at,
+      statements,
+      reason,
+      ...(title !== undefined ? { title } : {}),
+    }),
+  );
+  const accepted = acceptance(draft, principal);
+  const record = validRecord(
+    validateDecision({ ...draft, acceptedBy: [accepted] }),
+    `decision ${id}`,
+  );
+  const shown = await addRecord(target, record, `decision ${id}`);
+  process.stdout.write(
+    `rejected ${statements.join(', ')} in ${id} by ${principal}: appended ${shown}\n${acceptanceNote(accepted)}`,
+  );
   return 0;
 }
 
@@ -1689,8 +1856,9 @@ async function main(argv: string[]): Promise<number> {
   if (args.command === 'new decision') return newDecision(args);
   if (args.command === 'new proposal') return newProposal(args);
   if (args.command === 'new finding') return newFinding(args);
-  if (args.command === 'accept') return commitDraft(args, 'accept');
-  if (args.command === 'append') return commitDraft(args, 'append');
+  if (args.command === 'accept') return acceptCommand(args);
+  if (args.command === 'append') return appendCommand(args);
+  if (args.command === 'reject') return rejectCommand(args);
   throw new UsageError(`unknown command ${args.command}`);
 }
 

@@ -23,7 +23,8 @@ This package:
 - computes the ledger's head (`head`) and reports mirror drift;
 - builds the brief for a piece of work: the claims and the open proposals and objections
   that apply to given files (`brief`);
-- drafts and adds records without hand-editing the ledger (`new`, `accept`, `append`);
+- drafts and adds records without hand-editing the ledger (`new`, `accept`, `append`,
+  `reject`);
 - checks tests against claims: tests declare the claims they cover, a vitest reporter
   records each run, and `evidence` checks the run against the ledger, with project rules
   plugged in as profiles;
@@ -45,6 +46,9 @@ commit hooks. Review of the pull request is the guarantee. The limits:
   file can write the acceptance.
 - **Only added records' acceptances are checked.** Records already on the base are
   compared by digest; their acceptances are not checked again.
+- **The sponsor rule is `append`'s, not an invariant.** `append` refuses an agent's or
+  service's proposal that no human sponsors. `check` passes one added by hand, and the
+  brief and report show its tier as `autonomous` or `unattributed`.
 - **`self` runs the change's own code.** The `self` CI job uses the change's checker,
   config and evidence command, so the change can alter all three. It is a convenience
   check.
@@ -146,7 +150,8 @@ write three small files, then `accept` adds the first record.
    `accept` writes `.assurance/ledger/0000-0099/0001-start-the-billing-ledger.alr.json` and deletes
    the draft. `check` prints a line starting `PASS  billing: 1 records` and exits 0.
 
-Commit `.assurance/`. From here on, draft records with `new` (see
+Commit `.assurance/`, including `drafts/`: a [draft](#drafts) is easy to change, and
+committing it makes each change visible in review. From here on, draft records with `new` (see
 [Drafting and adding records](#drafting-and-adding-records)) and check a branch against
 its target with `assurance-ledger check --target origin/main`.
 
@@ -230,12 +235,14 @@ assurance-ledger new proposal --id <ID> --by <principal> [--about <CLAIM>] --con
 assurance-ledger new finding --id <ID> --by <principal> --stance notes|opposes [--about <CLAIM>]
                        --content <text> [--fingerprint <fp>] [--at <date-time>] [--ledger <dir>]
 assurance-ledger accept --draft <file> --principal <human id> [--ledger <dir>] [--config <file> | --no-config]
-assurance-ledger append --draft <file> [--ledger <dir>] [--config <file> | --no-config]
+assurance-ledger append --draft <file> [--principal <human id>] [--ledger <dir>] [--config <file> | --no-config]
+assurance-ledger reject --id <ID> --statement <PROPOSAL>... --principal <human id> --reason <text>
+                       [--title <text>] [--at <date-time>] [--ledger <dir>] [--config <file> | --no-config]
 ```
 
 - `--ledger` takes a ledger directory (`.assurance`, or a directory that contains one) or
-  a single-file ledger. The default is `./.assurance`. `new`, `accept` and `append` need a
-  directory.
+  a single-file ledger. The default is `./.assurance`. `new`, `accept`, `append` and
+  `reject` need a directory.
 - `--base-rev` loads the base from a git revision, using read-only git commands.
   - A revision that doesn't resolve to a commit is an error (exit 2), never an empty base.
   - If the ledger doesn't exist at a valid revision, the base is empty: the summary says
@@ -274,11 +281,11 @@ origin/main,main`).
   They print any problems to stderr and exit 1. `brief` still prints the brief;
   `head` prints nothing.
 
-| Exit code | `check`, `evidence`                          | `brief`, `head`, `report`                    | `new`, `accept`, `append` |
-| --------- | -------------------------------------------- | -------------------------------------------- | ------------------------- |
-| 0         | passes                                       | done, no ledger problems                     | done                      |
-| 1         | fails                                        | the ledger has problems (reported on stderr) | refused (stderr says why) |
-| 2         | usage, load, configuration or internal error | same                                         | same                      |
+| Exit code | `check`, `evidence`                          | `brief`, `head`, `report`                    | `new`, `accept`, `append`, `reject` |
+| --------- | -------------------------------------------- | -------------------------------------------- | ----------------------------------- |
+| 0         | passes                                       | done, no ledger problems                     | done                                |
+| 1         | fails                                        | the ledger has problems (reported on stderr) | refused (stderr says why)           |
+| 2         | usage, load, configuration or internal error | same                                         | same                                |
 
 Directory layout: each record is one file, `<n>-<slug>.alr.json`, kept in range folders of
 100 numbers: `ledger/0000-0099/`, `ledger/0100-0199/`, and so on. Only the number orders
@@ -300,11 +307,11 @@ records; the slug and the folder carry no meaning. These are invariant 1 failure
       0002-round-half-even.alr.json
     0100-0199/
       0100-…
-  drafts/                              optional: drafts from `new`; the loader ignores it
+  drafts/                              optional: drafts from `new`; commit it, the loader ignores it
 ```
 
 A ledger may instead keep every record file directly in `ledger/` (a flat ledger), but not
-both ways at once. `accept` and `append` follow the layout the ledger has, and a ledger
+both ways at once. `accept`, `append` and `reject` follow the layout the ledger has, and a ledger
 with no records starts with range folders. To move a flat ledger into folders, move each
 file into the folder of its number (`git mv`) and commit that alone. The head doesn't
 change, because it is computed over the records, not their paths.
@@ -314,8 +321,8 @@ change, because it is computed over the records, not their paths.
 A ledger requires a module in a decision (`sets.modules.require`, for example
 `["files-provisional@0.1"]`). The config registers the implementation.
 
-`check`, `brief`, `evidence`, `report`, `accept` and `append` load `config.json` from the
-ledger directory (or next to a single-file ledger), else `config.mjs`. `--config <file>`
+`check`, `brief`, `evidence`, `report`, `accept`, `append` and `reject` load `config.json`
+from the ledger directory (or next to a single-file ledger), else `config.mjs`. `--config <file>`
 names another file, and `--no-config` loads none. `head` and `new` use no config and
 reject both flags. Having both files is an error (exit 2) for every command, whatever
 flags are given. With `--change-rev`, the config still comes from the working tree.
@@ -675,6 +682,43 @@ brief carries the first settling decision too, in each claim's `ext.assurance`.
 Records are never edited. `new` writes a draft to `<ledger dir>/drafts/<ID>.alr.json`,
 which the loader ignores; `accept` and `append` add it as the next numbered file.
 
+### Drafts
+
+A draft is a working file, not part of the ledger. Edit it as you like, or abandon it by
+deleting it. Nothing in the ledger records that it existed, and `check`, `brief`,
+`evidence` and `report` don't read it.
+
+Commit `drafts/` with the rest of `.assurance/`, so each edit and deletion shows up in
+review. The [CI gate](#ci-gate) protects only `ledger/`, so a committed draft stays
+editable. A project may ignore the folder in git instead; the tool behaves the same.
+
+The tool can't tell who runs it. If agents work in the repository, consider adding this
+to their instructions:
+
+> You may create drafts with `assurance-ledger new`. Don't edit, delete, `append` or
+> `accept` an existing draft unless a person asks you to.
+
+### Proposals
+
+A proposal in the ledger is permanent, so add one once it is worth keeping on record.
+Until then, keep it as a draft.
+
+- **Adding one.** A proposal by an agent or service needs a human sponsor:
+  `append --principal <human id>` records that human's approval in `approvedBy`, and the
+  proposal reads as `assisted`. A human's own proposal needs no sponsor. Notes and
+  objections don't take one. A proposal by `unknown` can't be sponsored, so `append`
+  refuses it.
+- **If the ledger requires a proof scheme**, a proposal needs its author's proof, and a
+  sponsor's approval needs one too. `--principal` can't add a proof: put `proof` and
+  `approvedBy` in the draft, and `append` it without `--principal`.
+- **Rejecting one.** `reject` declines one or more open proposals, for one reason, with a
+  single accepted decision. It needs no draft. The proposals stay in the ledger, and the
+  brief shows them as declined, with the reason, to whoever works on those files next. To
+  give different reasons, or to accept some and decline others, use `new decision` with
+  `--answer`.
+
+### Records
+
 Every record, the genesis decision included, carries `at`: when it was made, as an RFC
 3339 date-time with an offset (`2026-11-28T14:05:00-05:00` or `...Z`). A record without
 one, or with a date only or no offset, fails invariant 1. `at` is informational: the
@@ -684,15 +728,19 @@ later edit invalidates them. It is what the writer asserts, like a commit date; 
 checks that it was true.
 
 ```sh
-# a proposal by an agent on the roster, added to the ledger
+# a proposal by an agent on the roster, added to the ledger with a human sponsor
 assurance-ledger new proposal --id BILLING-P-001 --by review-bot --content rounding.json --reason "seen in Invoice.total()"
-assurance-ledger append --draft .assurance/drafts/BILLING-P-001.alr.json
+assurance-ledger append --draft .assurance/drafts/BILLING-P-001.alr.json --principal alice
 
 # a decision: new content for a settled claim, and the proposal accepted as a new claim
 assurance-ledger new decision --id BILLING-DEC-002 --title "Round half even" \
   --settle BILLING-INV-001=total.json --settle BILLING-INV-002=proposal:BILLING-P-001 \
   --because "tax lines were added" --answer "BILLING-P-001=accepted:observed and agreed"
 assurance-ledger accept --draft .assurance/drafts/BILLING-DEC-002.alr.json --principal alice
+
+# two open proposals rejected by one decision
+assurance-ledger reject --id BILLING-DEC-003 --statement BILLING-P-002 --statement BILLING-P-003 \
+  --principal alice --reason "superseded by the tax rework"
 
 # a note with a fingerprint
 assurance-ledger new finding --id BILLING-F-001 --by review-bot --stance notes --about BILLING-INV-001 \
@@ -727,7 +775,7 @@ A content file (`rounding.json`, `total.json`) holds one claim's content:
 - `accept` (decisions) and `append` (statements) refuse when the ledger already fails
   its check, when the draft still has a placeholder, or when the ledger would fail with
   it. `accept` adds `acceptedBy` with the decision's digest, which covers `at`, and
-  changes nothing else. `--principal` must be a human on the roster. The file is
+  changes nothing else; `append` adds only a sponsor's `approvedBy`. `--principal` must be a human on the roster. The file is
   `ledger/<next number>-<slug>.alr.json`: the next number, padded to the widest existing
   number (at least 4 digits), then a slug of the decision's title or the statement's
   text. Then the draft is deleted. Acceptance recorded this way is attribution, not
@@ -868,13 +916,13 @@ heads(ledger); // the head at every point: [empty, after record 1, …]
 
 Other exports:
 
-| Area                | Exports                                                                                                                                                                                                                             |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Lower-level reading | `checkLedger` (result plus the read view and the change), `readLedger` (the §5 state: claims, statements with tiers, roster, modules), `buildBrief`, `mirrors`, `missingModules`, `formFailures` (load, I-JSON and schema problems) |
-| Digests             | `digest`, `decisionDigest`, `statementDigest`, `jcs`                                                                                                                                                                                |
-| Strict JSON         | `parseIJson` and `parseJsonDetailed`, which reject or report duplicate member names, unpaired surrogates and numbers out of double range                                                                                            |
-| Schema              | `validateRecord`, `validateCheckerResult`, `validateBrief`, `validateClaimContent`, `validateTimestamp` (a record's `at`)                                                                                                           |
-| Report and drafting | `buildReport`, `renderReportMarkdown`, `draftDecision`, `draftProposal`, `draftFinding`, `localTimestamp`, `recordTime`, `recordFileName`, `placeholderPaths`, `changedPaths`, `locatorsForPaths`                                   |
+| Area                | Exports                                                                                                                                                                                                                                 |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Lower-level reading | `checkLedger` (result plus the read view and the change), `readLedger` (the §5 state: claims, statements with tiers, roster, modules), `buildBrief`, `mirrors`, `missingModules`, `formFailures` (load, I-JSON and schema problems)     |
+| Digests             | `digest`, `decisionDigest`, `statementDigest`, `jcs`                                                                                                                                                                                    |
+| Strict JSON         | `parseIJson` and `parseJsonDetailed`, which reject or report duplicate member names, unpaired surrogates and numbers out of double range                                                                                                |
+| Schema              | `validateRecord`, `validateCheckerResult`, `validateBrief`, `validateClaimContent`, `validateTimestamp` (a record's `at`)                                                                                                               |
+| Report and drafting | `buildReport`, `renderReportMarkdown`, `draftDecision`, `draftProposal`, `draftFinding`, `draftRejection`, `sponsorStatement`, `localTimestamp`, `recordTime`, `recordFileName`, `placeholderPaths`, `changedPaths`, `locatorsForPaths` |
 
 ## Development
 

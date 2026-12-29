@@ -6,6 +6,7 @@ import {
   emptyHead,
   heads,
 } from '../digest';
+import { idOf } from '../guards';
 import { coreSchema, validateCheckerResult } from '../schema';
 import type {
   CheckerResult,
@@ -88,7 +89,7 @@ describe('the example ledger', () => {
     });
     expectPass(result);
     expect(result.inputs.baseHead).toBe(heads(l)[3]);
-    expect(change.map((r) => r.id)).toEqual(['s3', 'd3', 's4', 'd4']);
+    expect(change.map(idOf)).toEqual(['s3', 'd3', 's4', 'd4']);
     expect(result.inputs.change).toBe(digest(l.records.slice(3)));
   });
 
@@ -116,7 +117,7 @@ describe('heads and the base (invariant 1)', () => {
     expectPass(result);
     expect(result.inputs.expectedHead).toBe(h[5]);
     expect(result.inputs.baseHead).toBe(h[5]);
-    expect(change.map((r) => r.id)).toEqual(['s4', 'd4']);
+    expect(change.map(idOf)).toEqual(['s4', 'd4']);
   });
 
   it('accepts the empty ledger head as an expected head', async () => {

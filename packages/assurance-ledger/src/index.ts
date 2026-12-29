@@ -119,6 +119,8 @@ export {
   draftDecision,
   draftProposal,
   draftFinding,
+  draftRejection,
+  sponsorStatement,
   proposalContent,
   placeholderPaths,
   recordFileName,
@@ -133,6 +135,7 @@ export {
   type DecisionDraftInput,
   type ProposalDraftInput,
   type FindingDraftInput,
+  type RejectionDraftInput,
 } from './authoring';
 export { changedPaths, locatorsForPaths } from './changed';
 export type { CoversRun, CoversCase, CaseRef, CaseOutcome } from './covers-run';

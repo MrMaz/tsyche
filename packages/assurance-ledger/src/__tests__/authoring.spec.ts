@@ -8,15 +8,18 @@ import {
   draftDecision,
   draftFinding,
   draftProposal,
+  draftRejection,
   localTimestamp,
   placeholderPaths,
   proposalContent,
   recordFileName,
   recordTime,
   slugOf,
+  sponsorStatement,
 } from '../authoring';
 import { filesBinding, tsBinding } from '../bindings';
 import { changedPaths, locatorsForPaths } from '../changed';
+import { statementDigest } from '../digest';
 import { loadLedgerAtGitRev, loadLedgerDir } from '../loader';
 import { readLedger } from '../reader';
 import { validateTimestamp } from '../schema';
@@ -28,6 +31,7 @@ import {
   git,
   removeScratch,
   scratch,
+  statement,
   writeLedgerDir,
 } from './helpers';
 
@@ -582,5 +586,102 @@ describe('changed paths and locators', () => {
       tsBinding({ root: repo }).locatorsForPath?.('../outside.ts'),
     ).toEqual([]);
     expect(filesBinding({ root: repo }).locatorsForPath?.('/abs')).toEqual([]);
+  });
+});
+
+describe('sponsorStatement', () => {
+  const proposal = (by: string) =>
+    statement({
+      id: 'P-9',
+      by,
+      stance: 'proposes',
+      proposal: { content: content('Nine.'), reason: 'useful' },
+    });
+
+  it("adds a human's approval of the digest, without changing its input", async () => {
+    const p = proposal('bot');
+    const before = structuredClone(p);
+    expect(sponsorStatement(await view(), p, 'alice')).toEqual({
+      ...p,
+      approvedBy: [{ principal: 'alice', digest: statementDigest(p) }],
+    });
+    expect(p).toEqual(before);
+    expect(
+      sponsorStatement(await view(), proposal('ci'), 'bob').approvedBy,
+    ).toHaveLength(1);
+  });
+
+  it('refuses a sponsor who is not a human on the roster', async () => {
+    const v = await view();
+    expect(() => sponsorStatement(v, proposal('bot'), 'ci')).toThrow(
+      /ci is a service, not a human/,
+    );
+    expect(() => sponsorStatement(v, proposal('bot'), 'carol')).toThrow(
+      /carol is not on the roster/,
+    );
+  });
+
+  it('refuses where a sponsor means nothing', async () => {
+    const v = await view();
+    expect(() => sponsorStatement(v, proposal('bob'), 'alice')).toThrow(
+      /by a human, bob/,
+    );
+    expect(() => sponsorStatement(v, proposal('unknown'), 'alice')).toThrow(
+      /unknown is not on the roster/,
+    );
+    expect(() =>
+      sponsorStatement(
+        v,
+        statement({ id: 'N-9', by: 'bot', stance: 'notes', content: 'n' }),
+        'alice',
+      ),
+    ).toThrow(/only a proposal/);
+    expect(() =>
+      sponsorStatement(v, sponsorStatement(v, proposal('bot'), 'alice'), 'bob'),
+    ).toThrow(/already has approvedBy/);
+  });
+});
+
+describe('draftRejection', () => {
+  const at = '2026-12-01T09:00:00Z';
+
+  it('declines every proposal named, with one reason and a default title', async () => {
+    expect(
+      draftRejection(await view(), {
+        id: 'd3',
+        at,
+        statements: ['P-1', 'P-2'],
+        reason: 'not now',
+      }),
+    ).toEqual({
+      type: 'decision',
+      id: 'd3',
+      at,
+      title: 'Reject P-1, P-2',
+      answers: [
+        { statement: 'P-1', outcome: 'declined', reason: 'not now' },
+        { statement: 'P-2', outcome: 'declined', reason: 'not now' },
+      ],
+    });
+  });
+
+  it.each([
+    [['P-1', 'P-404'], /P-404 is not a statement/],
+    [['P-3'], /P-3 is not open/],
+    [['O-1'], /O-1 is not a proposal/],
+    [['P-1', 'P-1'], /P-1 is answered twice/],
+    [[], /at least one proposal/],
+  ])('refuses %j', async (statements, message) => {
+    const v = await view();
+    expect(() =>
+      draftRejection(v, { id: 'd3', statements, reason: 'no' }),
+    ).toThrow(message);
+  });
+
+  it('needs a reason', async () => {
+    const v = await view();
+    expect(() =>
+      draftRejection(v, { id: 'd3', statements: ['P-1'], reason: ' ' }),
+    ).toThrow(/needs a reason/);
   });
 });

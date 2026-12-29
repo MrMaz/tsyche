@@ -8,6 +8,8 @@
  * vitest. It reads the runner's test context structurally.
  */
 
+import { isObject } from './guards';
+
 /**
  * The key under the test's meta (`task.meta`) where the covered ids are recorded.
  */
@@ -61,11 +63,12 @@ function taskOf(value: unknown): TaskLike | undefined {
     typeof value !== 'function'
   )
     return undefined;
-  const task = (value as { task?: unknown }).task;
-  if (!task || typeof task !== 'object') return undefined;
-  const t = task as { meta?: unknown };
-  if (t.meta === undefined) t.meta = {};
-  return t.meta && typeof t.meta === 'object' ? (t as TaskLike) : undefined;
+  if (!('task' in value)) return undefined;
+  const { task } = value;
+  if (!isObject(task)) return undefined;
+  if (task.meta === undefined) task.meta = {};
+  const { meta } = task;
+  return isObject(meta) ? { meta } : undefined; // the same object, so writes reach the task
 }
 
 export interface Covers {
@@ -94,6 +97,18 @@ export function createCovers(options: CreateCoversOptions = {}): Covers {
   /**
    *
    */
+  function covers<Args extends unknown[]>(
+    ids: string | readonly string[],
+    fn: TestFn<Args>,
+  ): (...args: Args) => Promise<void>;
+  function covers<Args extends unknown[]>(
+    ids: string | readonly string[],
+    name: string,
+    fn: TestFn<Args>,
+  ): unknown;
+  /**
+   *
+   */
   function covers(
     ids: string | readonly string[],
     nameOrFn: string | TestFn<unknown[]>,
@@ -113,8 +128,8 @@ export function createCovers(options: CreateCoversOptions = {}): Covers {
       seen.add(id);
     }
     if (problems.length) throw new Error(`covers(): ${problems.join('; ')}`);
-    const named = typeof nameOrFn === 'string';
-    const fn = named ? maybeFn : nameOrFn;
+    const name = typeof nameOrFn === 'string' ? nameOrFn : undefined;
+    const fn = typeof nameOrFn === 'string' ? maybeFn : nameOrFn;
     if (typeof fn !== 'function')
       throw new TypeError(
         'covers(): the last argument must be the test function',
@@ -130,8 +145,9 @@ export function createCovers(options: CreateCoversOptions = {}): Covers {
           throw new Error(
             'covers(): got no test context, so the covered ids would be lost; use test.for instead of it.each',
           );
-        const before = Array.isArray(task.meta[COVERS_META_KEY])
-          ? (task.meta[COVERS_META_KEY] as string[])
+        const recordedBefore = task.meta[COVERS_META_KEY];
+        const before: unknown[] = Array.isArray(recordedBefore)
+          ? recordedBefore
           : [];
         task.meta[COVERS_META_KEY] = [...new Set([...before, ...recorded])];
       }
@@ -140,24 +156,19 @@ export function createCovers(options: CreateCoversOptions = {}): Covers {
     // Vitest finds the fixtures a test uses by reading its function's source
     // (`test.extend`); show it the test's own, as vitest's test.for wrapper does.
     Object.defineProperty(wrapped, 'toString', { value: () => fn.toString() });
-    if (!named) return wrapped;
-    const define =
+    if (name === undefined) return wrapped;
+    const define: unknown =
       options.test ??
-      (
-        globalThis as {
-          test?: CreateCoversOptions['test'];
-          it?: CreateCoversOptions['test'];
-        }
-      ).test ??
-      (globalThis as { it?: CreateCoversOptions['test'] }).it;
+      Reflect.get(globalThis, 'test') ??
+      Reflect.get(globalThis, 'it');
     if (typeof define !== 'function') {
       throw new Error(
         "covers(ids, name, fn): no global test function; enable your runner's globals, or use it(name, covers(ids, fn))",
       );
     }
-    return define(nameOrFn as string, wrapped);
+    return define(name, wrapped);
   }
-  return covers as Covers;
+  return covers;
 }
 
 /**

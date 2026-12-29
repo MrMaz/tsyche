@@ -4,7 +4,15 @@ import { join } from 'node:path';
 
 import type * as TS from 'typescript';
 
+import { errorMessage, isObject } from '../guards';
 import type { ResolveResult } from '../modules';
+
+/**
+ * Whether a module is the TypeScript compiler API, going by the function everything here starts from.
+ */
+function isTypeScript(module: unknown): module is typeof TS {
+  return isObject(module) && typeof module.createSourceFile === 'function';
+}
 
 /**
  * The TypeScript compiler API, loaded from the repository being checked, or why it can't be.
@@ -12,7 +20,11 @@ import type { ResolveResult } from '../modules';
 function loadTypeScript(root: string): { ts: typeof TS } | { reason: string } {
   try {
     const req = createRequire(join(root, 'package.json'));
-    return { ts: req('typescript') as typeof TS };
+    const module: unknown = req('typescript');
+    if (isTypeScript(module)) return { ts: module };
+    return {
+      reason: `the typescript installed in ${root} has no compiler API`,
+    };
   } catch {
     return {
       reason: `TypeScript isn't installed in ${root} (it is an optional peer dependency), so symbols aren't checked`,
@@ -82,9 +94,8 @@ function packageDirs(root: string): Map<string, string> {
     const pj = join(dir, 'package.json');
     if (existsSync(pj)) {
       try {
-        const name = (
-          JSON.parse(readFileSync(pj, 'utf8')) as { name?: unknown }
-        ).name;
+        const pkg: unknown = JSON.parse(readFileSync(pj, 'utf8'));
+        const name = isObject(pkg) ? pkg.name : undefined;
         if (typeof name === 'string' && name && !out.has(name))
           out.set(name, rel || '.');
       } catch {
@@ -158,7 +169,7 @@ export function tsResolver(root: string): (locator: string) => ResolveResult {
         } catch (e) {
           return {
             status: 'not-checked',
-            reason: `${target} can't be parsed: ${(e as Error).message}`,
+            reason: `${target} can't be parsed: ${errorMessage(e)}`,
           };
         }
       }

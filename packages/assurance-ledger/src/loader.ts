@@ -3,14 +3,18 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
 
 import type { LoadIssue } from './checker';
+import { errorMessage, idOf, isObject } from './guards';
 import { type JsonIssue, decodeUtf8, parseJsonDetailed } from './json';
-import type { Ledger, LedgerRecord } from './types';
+import type { UncheckedLedger } from './types';
 
 /**
  * A loaded ledger, with any problem found while loading it.
  */
 export interface LoadedLedger {
-  ledger: Ledger;
+  /**
+   * As loaded: its records aren't validated yet.
+   */
+  ledger: UncheckedLedger;
   /**
    * Problems found while loading: each is an invariant 1 failure when checked.
    */
@@ -96,7 +100,7 @@ function parseBytes(
   try {
     return parseJsonDetailed(text);
   } catch (e) {
-    throw new LedgerLoadError(`${file}: ${(e as Error).message}`);
+    throw new LedgerLoadError(`${file}: ${errorMessage(e)}`);
   }
 }
 
@@ -107,18 +111,17 @@ function manifestFrom(
   value: unknown,
   file: string,
   issues: LoadIssue[],
-): Pick<Ledger, '$schema' | '$comment' | 'assuranceLedger' | 'namespace'> {
-  if (!value || typeof value !== 'object' || Array.isArray(value))
+): Omit<UncheckedLedger, 'records'> {
+  if (!isObject(value))
     throw new LedgerLoadError(`${file}: the manifest is not a JSON object`);
-  const m = value as Record<string, unknown>;
-  for (const k of Object.keys(m))
+  for (const k of Object.keys(value))
     if (!MANIFEST_KEYS.has(k))
       issues.push({ reason: `manifest has unknown member "${k}"`, file });
   return {
-    ...(typeof m.$schema === 'string' ? { $schema: m.$schema } : {}),
-    ...(typeof m.$comment === 'string' ? { $comment: m.$comment } : {}),
-    assuranceLedger: m.assuranceLedger as string,
-    namespace: m.namespace as string,
+    ...(typeof value.$schema === 'string' ? { $schema: value.$schema } : {}),
+    ...(typeof value.$comment === 'string' ? { $comment: value.$comment } : {}),
+    assuranceLedger: value.assuranceLedger,
+    namespace: value.namespace,
   };
 }
 
@@ -249,21 +252,21 @@ function loadFromSource(src: DirSource): LoadedLedger {
     }
   }
 
-  const records: LedgerRecord[] = [];
+  const records: unknown[] = [];
   const files: string[] = [];
   entries.forEach(({ file: name }, index) => {
     const rel = `ledger/${name}`;
     const parsed = parseBytes(src.read(rel), src.label(rel));
-    const id = (parsed.value as { id?: unknown } | null)?.id;
+    const id = idOf(parsed.value);
     for (const i of parsed.issues) {
       issues.push({
         reason: `not I-JSON: ${i.pointer || '/'} ${i.reason}`,
         file: rel,
         index,
-        ...(typeof id === 'string' ? { record: id } : {}),
+        ...(id !== undefined ? { record: id } : {}),
       });
     }
-    records.push(parsed.value as LedgerRecord);
+    records.push(parsed.value);
     files.push(name);
   });
   return {
@@ -312,39 +315,26 @@ function fromSingleDocument(
   file: string,
   jsonIssues: JsonIssue[],
 ): LoadedLedger {
-  if (!value || typeof value !== 'object' || Array.isArray(value))
-    throw new LedgerLoadError(`${file}: not a JSON object`);
-  const doc = value as Record<string, unknown>;
-  if (!Array.isArray(doc.records))
+  if (!isObject(value)) throw new LedgerLoadError(`${file}: not a JSON object`);
+  if (!Array.isArray(value.records))
     throw new LedgerLoadError(`${file}: has no records array`);
-  const records = doc.records as LedgerRecord[];
+  const records: unknown[] = value.records;
   const issues: LoadIssue[] = [];
   for (const i of jsonIssues) {
     const m = /^\/records\/(\d+)/.exec(i.pointer);
     const index = m ? Number(m[1]) : undefined;
-    const id =
-      index !== undefined
-        ? (records[index] as { id?: unknown } | undefined)?.id
-        : undefined;
+    const id = index !== undefined ? idOf(records[index]) : undefined;
     issues.push({
       reason: `not I-JSON: ${i.pointer || '/'} ${i.reason}`,
       ...(index !== undefined ? { index } : {}),
-      ...(typeof id === 'string' ? { record: id } : {}),
+      ...(id !== undefined ? { record: id } : {}),
     });
   }
-  for (const k of Object.keys(doc)) {
-    if (
-      ![
-        '$schema',
-        '$comment',
-        'assuranceLedger',
-        'namespace',
-        'records',
-      ].includes(k)
-    )
+  for (const k of Object.keys(value)) {
+    if (k !== 'records' && !MANIFEST_KEYS.has(k))
       issues.push({ reason: `ledger has unknown member "${k}"` });
   }
-  return { ledger: doc as unknown as Ledger, issues };
+  return { ledger: { ...value, records }, issues };
 }
 
 /**

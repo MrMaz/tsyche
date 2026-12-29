@@ -1,4 +1,5 @@
-import { jcs } from './digest';
+import { jcs, statementDigest } from './digest';
+import { isObject } from './guards';
 import { RECORD_FILE } from './loader';
 import { type LedgerView, isOpen } from './reader';
 import { validateClaimContent, validateTimestamp } from './schema';
@@ -75,7 +76,7 @@ function claimContent(content: unknown, what: string): ClaimContent {
     throw new AuthoringError(
       `${what}: not a valid claim content: ${v.errors.slice(0, 5).join('; ')}`,
     );
-  return content as ClaimContent;
+  return v.value;
 }
 
 const pad = (n: number, width = 2) => String(n).padStart(width, '0');
@@ -331,6 +332,88 @@ export function draftProposal(
   };
 }
 
+/**
+ * A proposal by an agent or service with a human's approval of it added: its
+ * sponsor. The approval carries the statement's digest, which makes the
+ * statement `assisted` (core §5). Refuses where an approval would mean
+ * nothing: a human's own proposal, or a note or objection.
+ */
+export function sponsorStatement(
+  view: LedgerView,
+  record: StatementRecord,
+  principal: string,
+): StatementRecord {
+  if (record.stance !== 'proposes')
+    throw new AuthoringError(
+      `sponsor: only a proposal takes a sponsor, and ${record.id} is not one`,
+    );
+  if (record.approvedBy)
+    throw new AuthoringError(`sponsor: ${record.id} already has approvedBy`);
+  onRoster(view, record.by, 'by:');
+  if (view.roster.get(record.by)?.kind === 'human')
+    throw new AuthoringError(
+      `sponsor: ${record.id} is by a human, ${record.by}, and needs no sponsor`,
+    );
+  onRoster(view, principal, 'sponsor:');
+  const kind = view.roster.get(principal)?.kind;
+  if (kind !== undefined && kind !== 'human')
+    throw new AuthoringError(
+      `sponsor: ${principal} is ${article(kind)}, not a human`,
+    );
+  return {
+    ...record,
+    approvedBy: [{ principal, digest: statementDigest(record) }],
+  };
+}
+
+export interface RejectionDraftInput {
+  id: string;
+  /**
+   * When it was made; default: now, with the local offset.
+   */
+  at?: string;
+  /**
+   * Default: `Reject <ids>`.
+   */
+  title?: string;
+  /**
+   * The open proposals to decline.
+   */
+  statements: string[];
+  /**
+   * Why; the same for each of them.
+   */
+  reason: string;
+}
+
+/**
+ * Draft one decision that declines open proposals, all for the same reason.
+ */
+export function draftRejection(
+  view: LedgerView,
+  input: RejectionDraftInput,
+): DecisionDraft {
+  if (!input.statements.length)
+    throw new AuthoringError('reject: name at least one proposal');
+  if (!input.reason?.trim())
+    throw new AuthoringError('reject: a rejection needs a reason');
+  for (const id of input.statements) {
+    const s = view.statements.get(id);
+    if (s && s.record.stance !== 'proposes')
+      throw new AuthoringError(`reject: ${id} is not a proposal`);
+  }
+  return draftDecision(view, {
+    id: input.id,
+    ...(input.at !== undefined ? { at: input.at } : {}),
+    title: input.title ?? `Reject ${input.statements.join(', ')}`,
+    answers: input.statements.map((statement) => ({
+      statement,
+      outcome: 'declined',
+      reason: input.reason,
+    })),
+  });
+}
+
 export interface FindingDraftInput {
   id: string;
   /**
@@ -351,9 +434,9 @@ export interface FindingDraftInput {
  * The fingerprint of a record, if it has one.
  */
 export function fingerprintOf(record: unknown): string | undefined {
-  const fp = (
-    record as { ext?: { assurance?: { fingerprint?: unknown } } } | null
-  )?.ext?.assurance?.fingerprint;
+  const ext = isObject(record) ? record.ext : undefined;
+  const assurance = isObject(ext) ? ext.assurance : undefined;
+  const fp = isObject(assurance) ? assurance.fingerprint : undefined;
   return typeof fp === 'string' ? fp : undefined;
 }
 
@@ -375,13 +458,13 @@ export function draftFinding(
         throw new DuplicateFindingError(s.id, input.fingerprint, 'ledger');
     }
     for (const d of drafts) {
-      const id = (d as { id?: unknown } | null)?.id;
       if (
-        (d as { type?: unknown } | null)?.type === 'statement' &&
+        isObject(d) &&
+        d.type === 'statement' &&
         fingerprintOf(d) === input.fingerprint
       )
         throw new DuplicateFindingError(
-          String(id),
+          String(d.id),
           input.fingerprint,
           'drafts',
         );
@@ -419,8 +502,8 @@ export function placeholderPaths(value: unknown, pointer = ''): string[] {
     return value.includes(PLACEHOLDER) ? [pointer || '/'] : [];
   if (Array.isArray(value))
     return value.flatMap((v, i) => placeholderPaths(v, `${pointer}/${i}`));
-  if (value && typeof value === 'object') {
-    return Object.entries(value as Record<string, unknown>).flatMap(([k, v]) =>
+  if (isObject(value)) {
+    return Object.entries(value).flatMap(([k, v]) =>
       placeholderPaths(
         v,
         `${pointer}/${k.replace(/~/g, '~0').replace(/\//g, '~1')}`,

@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join, posix, resolve } from 'node:path';
 
+import { isObject } from '../guards';
 import type { BindingModule } from '../modules';
 
 import { tsResolver } from './ts-symbols';
@@ -27,9 +28,9 @@ function nearestPackage(
     if (existsSync(file)) {
       let name: string | undefined;
       try {
-        const n = (JSON.parse(readFileSync(file, 'utf8')) as { name?: unknown })
-          .name;
-        if (typeof n === 'string' && n) name = n;
+        const pkg: unknown = JSON.parse(readFileSync(file, 'utf8'));
+        if (isObject(pkg) && typeof pkg.name === 'string' && pkg.name)
+          name = pkg.name;
       } catch {
         // an unreadable package.json still marks the package directory
       }

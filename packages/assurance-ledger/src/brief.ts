@@ -12,9 +12,9 @@ import type {
   Brief,
   BriefItem,
   DeclinedItem,
-  Ledger,
   Locator,
   OpenItem,
+  UncheckedLedger,
 } from './types';
 
 export interface BriefOptions {
@@ -147,7 +147,7 @@ export async function buildBrief(
  * `allowMissingModules` is set.
  */
 export async function brief(
-  ledger: Pick<Ledger, 'assuranceLedger' | 'namespace' | 'records'>,
+  ledger: Pick<UncheckedLedger, 'assuranceLedger' | 'namespace' | 'records'>,
   locators: Locator[],
   options: BriefOptions = {},
 ): Promise<Brief> {
