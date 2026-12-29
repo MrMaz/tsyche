@@ -36,7 +36,9 @@ This package:
   plugged in as profiles;
 - renders a summary meant to be committed (`report`);
 - converts to and from other formats, starting with Open Knowledge Format (`export`,
-  `import`).
+  `import`), whole or only [some claims](#shipping-a-packages-claims);
+- checks that the claims named in Markdown, such as an agent skill, are still settled
+  (`mentions`).
 
 Results validate against the JSON Schemas in `schema/`.
 
@@ -270,7 +272,9 @@ assurance-ledger accept --draft <file> --principal <human id> [--ledger <dir>] [
 assurance-ledger append --draft <file> [--principal <human id>] [--ledger <dir>] [--config <file> | --no-config]
 assurance-ledger reject --id <ID> --statement <PROPOSAL>... --principal <human id> --reason <text>
                        [--title <text>] [--at <date-time>] [--ledger <dir>] [--config <file> | --no-config]
-assurance-ledger export --format <id> --out <dir> [--ledger <dir|file>] [--config <file> | --no-config]
+assurance-ledger export --format <id> --out <dir> [--claims id:<regex>] [--no-subjects]
+                       [--ledger <dir|file>] [--config <file> | --no-config]
+assurance-ledger mentions --in <file|dir>... [--ledger <dir|file>] [--config <file>]
 assurance-ledger import --format <id> --from <dir> [--name <name>] [--ledger <dir>]
                        [--config <file> | --no-config] [--json]
 assurance-ledger import --format <id> --from <dir> --select <ID>=<item> --by <principal> [--about <CLAIM>]
@@ -319,7 +323,7 @@ origin/main,main`).
   They print any problems to stderr and exit 1. `brief` still prints the brief;
   `head` prints nothing.
 
-| Exit code | `check`, `evidence`                          | `brief`, `head`, `report`                    | `new`, `accept`, `append`, `reject`, `export`, `import` |
+| Exit code | `check`, `evidence`, `mentions`              | `brief`, `head`, `report`                    | `new`, `accept`, `append`, `reject`, `export`, `import` |
 | --------- | -------------------------------------------- | -------------------------------------------- | ------------------------------------------------------- |
 | 0         | passes                                       | done, no ledger problems                     | done                                                    |
 | 1         | fails                                        | the ledger has problems (reported on stderr) | refused (stderr says why)                               |
@@ -359,10 +363,10 @@ change, because it is computed over the records, not their paths.
 A ledger requires a module in a decision (`sets.modules.require`, for example
 `["files-provisional@0.1"]`). The config registers the implementation.
 
-`check`, `brief`, `evidence`, `report`, `accept`, `append`, `reject`, `export` and `import` load `config.json`
+`check`, `brief`, `evidence`, `report`, `accept`, `append`, `reject`, `export`, `import` and `mentions` load `config.json`
 from the ledger directory (or next to a single-file ledger), else `config.mjs`. `--config <file>`
 names another file, and `--no-config` loads none. `head` and `new` use no config and
-reject both flags. Having both files is an error (exit 2) for every command, whatever
+reject both flags; `mentions` needs one, and rejects `--no-config`. Having both files is an error (exit 2) for every command, whatever
 flags are given. With `--change-rev`, the config still comes from the working tree.
 
 **`config.json` is data, never executed.** Prefer it when it is enough:
@@ -374,11 +378,13 @@ flags are given. With `--change-rev`, the config still comes from the working tr
 - `builtins: true` registers the provisional bindings.
 - `evidence.resolveSubjects` (default `true`) turns the subject check off when `false`;
   see [Evidence](#evidence).
+- `mentions.pattern` is a regex for claim ids, used by `mentions`; see
+  [Shipping a package's claims](#shipping-a-packages-claims).
 - Anything else except `$comment` is refused, including `modules`, `profiles` and `formats`, which need code.
 
 **`config.mjs`** is an ES module that exports `modules` (and optionally `profiles`, see
-[Profiles](#profiles), `formats`, see [Adding a format](#adding-a-format), `builtins` and
-`evidence`). If a ledger requires a module that
+[Profiles](#profiles), `formats`, see [Adding a format](#adding-a-format), `builtins`,
+`evidence` and `mentions`). If a ledger requires a module that
 isn't registered, the check fails with a `module` failure. Each module needs `kind`,
 `id` and `version`; a binding also needs `schemes` and `matches`, and a proof scheme
 needs `verify`. A malformed config exits 2.
@@ -857,9 +863,60 @@ ledger and what you added to `index.md`, so CI can export again and run
 - A claim with `enforced: false` is marked "Decided, not yet in force".
 - What OKF has no field for goes in `x-alr-*` keys: consequence, subjects, mirror and so on.
 - What you add to the frontmatter of `index.md`, such as a `license`, is kept.
-- `export` lists the files it wrote in `.assurance-export.json`, and replaces only those.
+- `--claims id:<regex>` exports only the claims whose id matches, and `--no-subjects` leaves
+  out their subjects: see [Shipping a package's claims](#shipping-a-packages-claims).
+- `export` lists the files it wrote in `.assurance-export.json`, and replaces only those. It
+  deletes those that are no longer part of the export, such as after narrowing `--claims`.
   It refuses to overwrite any other file, and to export a ledger with problems. Commit
   that list with the export.
+
+### Shipping a package's claims
+
+An agent skill (a `SKILL.md` with a `references/` folder) can carry what a package guarantees,
+refuses or defaults to. Export that package's claims into it, and check the ids that the skill
+and the README name:
+
+```sh
+assurance-ledger export --format okf --claims 'id:^BILLING-' --no-subjects \
+  --out skills/billing/references/claims
+assurance-ledger mentions --in skills --in README.md
+```
+
+```json
+{ "builtins": true, "mentions": { "pattern": "BILLING-(INV|FEAT)-\\d+" } }
+```
+
+In CI, export again, run `git diff --exit-code`, then run `mentions`. If the package lists its
+`files` in `package.json`, add `skills`.
+
+**`--claims`** takes `id:` and a regex, and narrows both `claims/` and `index.md`.
+
+- Withdrawn claims that match are exported too, as `deprecated`.
+- A `dependsOn` may name a claim that isn't exported. Its id stays, marked
+  `(not in this export)`, and the command prints which claims those are.
+- A filter that matches nothing is refused (exit 1), and nothing changes.
+
+**`--no-subjects`** leaves out what each claim constrains. Subjects usually name source files,
+which a published package often doesn't contain. A `mirror` stays, and may name a file too.
+
+**`mentions`** fails (exit 1) on an id that isn't a settled claim: withdrawn, mistyped, or the
+id of a decision or a statement.
+
+```
+FAIL  billing: 12 mentions of 8 ids in 3 files
+  skills/billing/SKILL.md:14: BILLING-INV-004 is withdrawn (by BILLING-DEC-031)
+```
+
+- `mentions.pattern` in the [config](#config-file) says what a claim id looks like. Letters and
+  digits that adjoin a match count as part of the id, so `BILLING-INV-0041` is never read as
+  `BILLING-INV-004`. If the ledger also has a `BILLING-INV-004.1`, that text names that claim.
+- An id is always read as this ledger's, also after a `/`: another ledger's `auth/INV-004`
+  reads as `INV-004`. Use a pattern that matches only this ledger's ids.
+- **A mistyped id that no longer fits the pattern isn't seen**, such as `BILING-INV-004` here.
+  A looser pattern, such as `[A-Z]+-(INV|FEAT)-\\d+`, catches more.
+- In a directory it reads the `.md` files. It skips names that start with `.`, symbolic links,
+  and files that an export wrote, since an export names withdrawn claims on purpose.
+- A path that doesn't exist, no Markdown to check, or no pattern is an error (exit 2).
 
 ### Import
 
@@ -992,6 +1049,10 @@ const csv = {
 
 export default { formats: [csv] };
 ```
+
+With `--claims` or `--no-subjects`, `view.claims` holds only what to export, so a format needs
+no code for them if it writes from `view.claims`. A `dependsOn` may then name a claim that isn't
+there. Files the last export wrote and this one doesn't return are deleted.
 
 Either of `export` and `import` may be left out. Set `digestVersion`, a number, if you may
 ever change what `digest` covers. `mirrorLocator(path)` turns on
@@ -1140,7 +1201,8 @@ Other exports:
 | Strict JSON         | `parseIJson` and `parseJsonDetailed`, which reject or report duplicate member names, unpaired surrogates and numbers out of double range                                                                                                |
 | Schema              | `validateRecord`, `validateCheckerResult`, `validateBrief`, `validateClaimContent`, `validateTimestamp` (a record's `at`)                                                                                                               |
 | Report and drafting | `buildReport`, `renderReportMarkdown`, `draftDecision`, `draftProposal`, `draftFinding`, `draftRejection`, `sponsorStatement`, `localTimestamp`, `recordTime`, `recordFileName`, `placeholderPaths`, `changedPaths`, `locatorsForPaths` |
-| Formats             | `okfFormat`, `importStates`, `draftImport`, `similarSource`, `readTree`, `writeExport`, and the type `FormatModule`                                                                                                                     |
+| Formats             | `okfFormat`, `exportView`, `leftOutDependencies`, `importStates`, `draftImport`, `similarSource`, `readTree`, `withoutExports`, `writeExport`, and the type `FormatModule`                                                              |
+| Mentions            | `checkMentions`, `mentionsIn`, `mentionPatternProblem`                                                                                                                                                                                  |
 
 ## Development
 

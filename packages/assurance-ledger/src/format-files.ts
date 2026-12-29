@@ -5,16 +5,26 @@ import {
   readFileSync,
   readdirSync,
   realpathSync,
+  rmdirSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from 'node:path';
 
 import { FormatError, type FormatFile, type FormatProblem } from './formats';
 import { errorMessage, isObject } from './guards';
 import { decodeUtf8 } from './json';
 
 /**
- * Lists what an export wrote, in the directory it wrote to. A later export overwrites only those files.
+ * Lists what an export wrote, in the directory it wrote to. A later export overwrites and deletes only those files.
  */
 export const EXPORT_MANIFEST = '.assurance-export.json';
 
@@ -71,16 +81,18 @@ function isTreePath(path: string): boolean {
   );
 }
 
+interface Manifest {
+  format: unknown;
+  namespace: unknown;
+  files: string[];
+}
+
 /**
- * The files the last export to `out` wrote; none when there was no export.
+ * The list of what an export to `dir` wrote; undefined when there was no export.
  */
-function readManifest(
-  out: string,
-  format: string,
-  namespace: string,
-): string[] {
-  const file = join(out, EXPORT_MANIFEST);
-  if (!existsSync(file)) return [];
+function readManifest(dir: string): Manifest | undefined {
+  const file = join(dir, EXPORT_MANIFEST);
+  if (!existsSync(file)) return undefined;
   let m: unknown;
   try {
     m = JSON.parse(readFileSync(file, 'utf8'));
@@ -94,11 +106,48 @@ function readManifest(
   );
   if (!isObject(m) || !files || paths?.length !== files.length)
     throw new FormatError(`${file} is not a list of exported files`);
-  if (m.format !== format || m.namespace !== namespace)
+  return { format: m.format, namespace: m.namespace, files: paths };
+}
+
+/**
+ * The files the last export to `out` wrote; none when there was no export.
+ */
+function listedFiles(
+  out: string,
+  what: { format: string; namespace: string },
+): string[] {
+  const m = readManifest(out);
+  if (!m) return [];
+  if (m.format !== what.format || m.namespace !== what.namespace)
     throw new FormatError(
       `${out} holds an export of ${String(m.namespace)} as ${String(m.format)}; export to another directory`,
     );
-  return paths;
+  return m.files;
+}
+
+/**
+ * The files of a tree that no export wrote, whether into it, into a directory inside it or into one above it.
+ */
+export function withoutExports(
+  root: string,
+  files: readonly FormatFile[],
+): FormatFile[] {
+  const lists = new Map<string, ReadonlySet<string>>();
+  const listed = (dir: string) => {
+    const known = lists.get(dir);
+    if (known) return known;
+    const list = new Set(readManifest(dir)?.files);
+    lists.set(dir, list);
+    return list;
+  };
+  const isListed = (file: string) => {
+    for (let dir = dirname(file); ; dir = dirname(dir)) {
+      if (listed(dir).has(relative(dir, file).split(sep).join('/')))
+        return true;
+      if (dir === dirname(dir)) return false;
+    }
+  };
+  return files.filter(({ path }) => !isListed(resolve(root, path)));
 }
 
 /**
@@ -141,9 +190,25 @@ function isWithin(path: string, dir: string): boolean {
 }
 
 /**
+ * Delete a file of an export, and the directories in `out` that this leaves empty.
+ */
+function removeExported(out: string, path: string): void {
+  unlinkSync(join(out, path));
+  const parts = path.split('/').slice(0, -1);
+  while (parts.length) {
+    const dir = join(out, ...parts);
+    if (readdirSync(dir).length) return;
+    rmdirSync(dir);
+    parts.pop();
+  }
+}
+
+/**
  * Write an export. `make` returns its files, given those the last export
- * wrote, as they are now. Refuses, before writing anything, to overwrite a file an
- * export didn't write, or to write under `keepOut`. Returns the paths that changed.
+ * wrote, as they are now. Those it no longer returns are deleted. Refuses,
+ * before changing anything, to overwrite a file an export didn't write, or to
+ * write or delete under `keepOut`. Returns the paths that changed, deleted ones
+ * included.
  */
 export function writeExport(
   out: string,
@@ -158,13 +223,16 @@ export function writeExport(
       );
   };
   refuseKeptOut(out);
-  const listed = new Set(readManifest(out, what.format, what.namespace));
+  const listed = new Set(listedFiles(out, what));
   const previous = new Map<string, string>();
   for (const path of listed) {
     requireWritable(out, path);
+    refuseKeptOut(join(out, path));
     if (existsSync(join(out, path)))
       previous.set(path, readFileSync(join(out, path), 'utf8'));
   }
+  // by the names the disk has: where letter case doesn't count, a file may be listed under another
+  const ours = new Set([...previous.keys()].map((p) => realPath(join(out, p))));
   const files = make(previous);
   const seen = new Map<string, string>();
   for (const { path } of files) {
@@ -181,23 +249,40 @@ export function writeExport(
     seen.set(path.toLowerCase(), path);
     requireWritable(out, path);
     refuseKeptOut(join(out, path));
-    if (!listed.has(path) && existsSync(join(out, path)))
+    if (existsSync(join(out, path)) && !ours.has(realPath(join(out, path))))
       throw new FormatError(
         `${join(out, path)} exists and wasn't written by an export; move it, or export to another directory`,
       );
   }
+  for (const { path } of files)
+    for (let dir = dirname(path); dir !== '.'; dir = dirname(dir)) {
+      const file = seen.get(dir.toLowerCase());
+      if (file !== undefined)
+        throw new FormatError(
+          `the format returned ${file} as a file, and ${path} inside it`,
+        );
+    }
   requireWritable(out, EXPORT_MANIFEST);
   mkdirSync(out, { recursive: true });
-  // the list goes first: if a write fails, the next export may still replace what was written
-  const all = [...new Set([...listed, ...files.map((f) => f.path)])].sort();
-  writeFileSync(
-    join(out, EXPORT_MANIFEST),
-    `${JSON.stringify({ format: what.format, namespace: what.namespace, files: all }, null, 2)}\n`,
+  const list = (paths: Iterable<string>) =>
+    writeFileSync(
+      join(out, EXPORT_MANIFEST),
+      `${JSON.stringify({ format: what.format, namespace: what.namespace, files: [...paths].sort() }, null, 2)}\n`,
+    );
+  const now = new Set(files.map((f) => f.path));
+  const removed = [...previous.keys()].filter((p) => !now.has(p));
+  // everything is listed until it is done: if a step fails, the next export can still replace or delete it
+  list(new Set([...listed, ...now]));
+  // deleted first: a new file may have a deleted one's name but for its letter case
+  for (const path of removed)
+    if (existsSync(join(out, path))) removeExported(out, path);
+  const changed = files.filter(
+    (f) => previous.get(f.path) !== f.text || !existsSync(join(out, f.path)),
   );
-  const changed = files.filter((f) => previous.get(f.path) !== f.text);
   for (const { path, text } of changed) {
     mkdirSync(dirname(join(out, path)), { recursive: true });
     writeFileSync(join(out, path), text);
   }
-  return changed.map((f) => f.path);
+  if ([...listed].some((p) => !now.has(p))) list(now);
+  return [...changed.map((f) => f.path), ...removed];
 }

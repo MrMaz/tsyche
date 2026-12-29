@@ -110,6 +110,66 @@ describe('export and import', () => {
     expect(existsSync(at('x'))).toBe(false);
   });
 
+  describe('of some claims', () => {
+    const okf = (...args: string[]) =>
+      cli('export', '--format', 'okf', '--out', 'okf', ...args);
+    beforeEach(() => {
+      const d2 = decision({
+        id: 'd2',
+        settles: [
+          {
+            claim: 'P-1',
+            content: content('Two.', ['file:b.ts'], { dependsOn: ['c1'] }),
+          },
+        ],
+      });
+      put('.assurance/ledger/0003-d2.alr.json', JSON.stringify(d2));
+    });
+
+    it('narrows an earlier export, and says what it left out', () => {
+      expect(okf().out).toMatch(/exported 2 claims as .*3 files changed\n$/);
+      const r = okf('--claims', 'id:^P-', '--no-subjects');
+      expect(r).toMatchObject({ code: 0, err: '' });
+      expect(r.out).toMatch(/exported 1 of 2 claims as .*3 files changed/);
+      expect(r.out).toMatch(
+        /note: exported claims depend on 1 claim not in this export: c1\n$/,
+      );
+      expect(readdirSync(at('okf/claims'))).toEqual(['P-1.md']);
+      expect(readFileSync(at('okf/index.md'), 'utf8')).not.toContain('c1');
+      expect(readFileSync(at('okf/claims/P-1.md'), 'utf8')).not.toMatch(
+        /subjects|b\.ts/,
+      );
+      expect(okf('--claims', 'id:^P-', '--no-subjects').out).toMatch(
+        /nothing changed/,
+      );
+    });
+
+    it('narrows what a format from the config is given', () => {
+      put(
+        'f.mjs',
+        `export default { builtins: true, formats: [{ id: 'raw', version: '1', export: (v) => [{ path: 'c.json', text: JSON.stringify([...v.claims.values()].map((c) => c.content)) }] }] };\n`,
+      );
+      const args = ['--format', 'raw', '--config', 'f.mjs', '--out', 'raw'];
+      expect(
+        cli('export', ...args, '--claims', 'id:^P-', '--no-subjects').code,
+      ).toBe(0);
+      expect(JSON.parse(readFileSync(at('raw/c.json'), 'utf8'))).toEqual([
+        { text: 'Two.', consequence: 2, dependsOn: ['c1'] },
+      ]);
+    });
+
+    it('refuses a filter that matches nothing, and one that is not a regex', () => {
+      okf();
+      expect(okf('--claims', 'id:^NOPE')).toMatchObject({
+        code: 1,
+        err: expect.stringMatching(/matches none of the ledger's 2 claims/),
+      });
+      expect(readdirSync(at('okf/claims')).sort()).toEqual(['P-1.md', 'c1.md']);
+      for (const bad of ['id:(', 'id:', 'P-', ''])
+        expect(okf('--claims', bad).code).toBe(2);
+    });
+  });
+
   it('takes a document from listing to claim, then sees it change', () => {
     revenue(
       'Revenue is recognized on delivery.',

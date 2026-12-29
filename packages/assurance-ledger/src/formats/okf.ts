@@ -55,7 +55,8 @@ const ACTOR = /^([^\s/:]+\/\S+|[A-Za-z][A-Za-z0-9+.-]*:\S+)$/;
 /**
  * The file each claim is written to: `<id>.md`, unless that is reserved (OKF
  * §3.1), too long, or differs only by case from an earlier claim's. A claim's
- * file never changes, because only the claims settled before it decide it.
+ * file never changes from one export to the next, because only the claims
+ * settled before it, among those exported, decide it.
  */
 function claimFiles(view: LedgerView): Map<string, string> {
   const out = new Map<string, string>();
@@ -136,7 +137,9 @@ function claimDocument(
       '',
       ...content.dependsOn.map((id) => {
         const file = fileNames.get(id);
-        return file ? `* [${id}](./${file})` : `* ${id}`;
+        if (file) return `* [${id}](./${file})`;
+        // another ledger's claim, `<namespace>/<id>`, is never in an export
+        return id.includes('/') ? `* ${id}` : `* ${id} (not in this export)`;
       }),
     );
   lines.push('');
