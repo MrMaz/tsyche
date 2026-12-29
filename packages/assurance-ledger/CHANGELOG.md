@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-alpha.5
 
 - **Fix: `evidence` no longer prints `PASS` when it exits 1.** The first line and `pass` in
   `--json` now agree with the exit code. A ledger that isn't valid, a failing command and a
