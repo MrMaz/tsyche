@@ -400,6 +400,59 @@ describe('checkEvidence: profiles', () => {
   });
 });
 
+describe('checkEvidence: problems', () => {
+  const tampered = async () => {
+    const l = JSON.parse(
+      JSON.stringify(evidenceLedger()).replace('One holds.', 'One may not.'),
+    );
+    return readLedger(l, { modules: MODULES });
+  };
+
+  it('fails when the view has failures, and says which', async () => {
+    const v = await tampered();
+    expect(v.failures.length).toBeGreaterThan(0);
+    const r = await checkEvidence(v, run(...allCovered()));
+    expect(r.pass).toBe(false);
+    expect(r.findings).toEqual([]);
+    expect(r.problems).toEqual(
+      v.failures.map((f) => ({ kind: 'ledger', ...f })),
+    );
+    expect(validateEvidenceResult(r).errors).toEqual([]);
+    expect(renderEvidence(r)).toMatch(/^FAIL .*[\s\S]*^problems {2}ledger \d/m);
+  });
+
+  it('fails when the modules given lack one the ledger requires', async () => {
+    const r = await checkEvidence(await view(), run(...allCovered()), {
+      modules: [],
+      resolveSubjects: false,
+    });
+    expect(r.pass).toBe(false);
+    expect(r.problems).toEqual([
+      expect.objectContaining({ kind: 'ledger', module: 'test@1' }),
+    ]);
+  });
+
+  it("fails on the caller's problems, and shows them to profiles", async () => {
+    const seen: unknown[] = [];
+    const spy: EvidenceProfile = {
+      id: 'spy',
+      version: '1',
+      check: (_v, _r, report) => {
+        seen.push(report.pass, report.problems);
+        return [];
+      },
+    };
+    const problems = [{ kind: 'command' as const, reason: 'It failed.' }];
+    const r = await checkEvidence(await view(), run(...allCovered()), {
+      problems,
+      profiles: [spy],
+    });
+    expect(r).toMatchObject({ pass: false, findings: [], problems });
+    expect(seen).toEqual([false, problems]);
+    expect(validateEvidenceResult(r).errors).toEqual([]);
+  });
+});
+
 describe('renderEvidence', () => {
   it('summarizes the result', async () => {
     const r = await checkEvidence(

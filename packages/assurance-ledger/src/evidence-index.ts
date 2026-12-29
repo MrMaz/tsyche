@@ -18,6 +18,7 @@ export {
   type EvidenceResult,
   type EvidenceFinding,
   type EvidenceFindingKind,
+  type EvidenceProblem,
   type ProfileFinding,
   type SubjectReport,
   type SubjectStatus,

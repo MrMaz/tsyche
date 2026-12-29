@@ -68,6 +68,7 @@ export {
   checkLedger,
   formFailures,
   missingModules,
+  moduleFailures,
   type CheckOptions,
   type CheckOutcome,
   type BaseInput,

@@ -158,6 +158,103 @@ describe('CLI: evidence and report', () => {
       ]);
     });
 
+    it('fails on a ledger that check refuses, whatever its covers say', () => {
+      const original = evidenceLedger();
+      const tampered = JSON.parse(
+        JSON.stringify(original).replace('One holds.', 'One may not hold.'),
+      );
+      const bad = writeLedgerDir(at('tampered'), tampered);
+      writeFileSync(
+        join(bad, 'config.mjs'),
+        `export default { modules: [${BINDING}] };\n`,
+      );
+      expect(cli(['check', '--ledger', bad]).out).toMatch(/^FAIL/);
+      const args = ['evidence', '--ledger', bad];
+      const runs = ['--run', at('shard1.json'), '--run', at('shard2.json')];
+
+      const text = cli([...args, ...runs]);
+      expect(text.code).toBe(1);
+      expect(text.out).toMatch(/^FAIL {2}evidence for demo/);
+      expect(text.out).toMatch(/^problems {2}ledger [1-9]/m);
+      expect(text.err).toMatch(/the ledger has \d+ problem/);
+
+      const json = cli([...args, ...runs, '--json']);
+      expect(json.code).toBe(1);
+      const result = JSON.parse(json.out);
+      expect(validateEvidenceResult(result).errors).toEqual([]);
+      expect(result).toMatchObject({ pass: false, findings: [] });
+      expect(result.problems).toContainEqual(
+        expect.objectContaining({
+          kind: 'ledger',
+          invariant: 2,
+          reason: expect.stringMatching(/./),
+        }),
+      );
+    });
+
+    it('fails on a problem found only while loading the ledger', () => {
+      const bad = writeLedgerDir(at('misnamed'), evidenceLedger());
+      writeFileSync(
+        join(bad, 'config.mjs'),
+        `export default { modules: [${BINDING}] };\n`,
+      );
+      writeFileSync(join(bad, 'ledger', 'stray.alr.json'), '{}');
+      const r = cli([
+        'evidence',
+        '--ledger',
+        bad,
+        '--run',
+        at('shard1.json'),
+        '--run',
+        at('shard2.json'),
+        '--json',
+      ]);
+      expect(r.code).toBe(1);
+      expect(JSON.parse(r.out)).toMatchObject({
+        pass: false,
+        problems: expect.arrayContaining([
+          expect.objectContaining({ kind: 'ledger', invariant: 1 }),
+        ]),
+      });
+    });
+
+    it('fails when the checker lacks a module the ledger requires, also with subjects left unresolved', () => {
+      const bare = writeLedgerDir(at('bare'), evidenceLedger());
+      const config = (text: string) =>
+        writeFileSync(join(bare, 'config.mjs'), `export default ${text};\n`);
+      const args = ['evidence', '--ledger', bare];
+      const runs = ['--run', at('shard1.json'), '--run', at('shard2.json')];
+      const problem = { kind: 'ledger', module: 'test@1' };
+      config('{ evidence: { resolveSubjects: false } }');
+      for (const more of [[], ['--no-config']]) {
+        expect(cli(['check', '--ledger', bare, ...more]).code).toBe(1);
+        const r = cli([...args, ...runs, '--json', ...more]);
+        expect(r.code).toBe(1);
+        expect(r.err).toMatch(/lacks required module test@1/);
+        const result = JSON.parse(r.out);
+        expect(validateEvidenceResult(result).errors).toEqual([]);
+        expect(result.pass).toBe(false);
+        expect(result.problems).toEqual([expect.objectContaining(problem)]);
+      }
+    });
+
+    it('leaves problems out of a passing result', () => {
+      const r = cli([
+        'evidence',
+        '--ledger',
+        dir,
+        '--run',
+        at('shard1.json'),
+        '--run',
+        at('shard2.json'),
+        '--json',
+      ]);
+      expect(r.code).toBe(0);
+      const result = JSON.parse(r.out);
+      expect(result.pass).toBe(true);
+      expect(result).not.toHaveProperty('problems');
+    });
+
     it('applies a --profile file: observed proposals need covers, SEC covers must be e2e', () => {
       write(
         'unit-sec.json',
@@ -408,7 +505,8 @@ process.exit(Number(code || 0));
         testCommand('shard2.json'),
       ]);
       expect(failed.code).toBe(1);
-      expect(failed.out).toMatch(/^PASS {2}evidence/);
+      expect(failed.out).toMatch(/^FAIL {2}evidence/);
+      expect(failed.out).toMatch(/^problems {2}command 1$/m);
       expect(failed.err).toMatch(/exited 3[\s\S]*a test command failed/);
       const none = cli([
         'evidence',
@@ -478,6 +576,19 @@ process.exit(Number(code || 0));
       expect(stale.err).toMatch(
         /REPORT\.md is out of date; run again with --update/,
       );
+      expect(stale.out).toMatch(/^FAIL {2}evidence/);
+      const json = JSON.parse(cli([...args, '--json']).out);
+      expect(json).toMatchObject({
+        pass: false,
+        findings: [],
+        problems: [
+          {
+            kind: 'report',
+            reason: expect.stringMatching(/REPORT\.md is out of date$/),
+          },
+        ],
+      });
+      expect(validateEvidenceResult(json).errors).toEqual([]);
     });
 
     it('exits 2 for --run with --exec, --update or --group-by without --report, and a bad --group-by', () => {

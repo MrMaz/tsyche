@@ -318,6 +318,51 @@ describe('heads and the base (invariant 1)', () => {
 });
 
 describe('well-formed records (invariant 1)', () => {
+  it('lists the records that do not validate, and only counts what comes after them', async () => {
+    const settle = (id: string, claim: string) =>
+      decision({ id, settles: [{ claim, content: content('One.') }] });
+    const invalid = (id: string): LedgerRecord =>
+      Object.assign(settle(id, 'c9'), { extra: 1 });
+    const first: LedgerRecord = Object.assign(genesis(), { extra: 1 });
+    const r = await run(
+      ledger(first, settle('d1', 'c1'), invalid('d2'), settle('d3', 'c3')),
+    );
+    expect(r.pass).toBe(false);
+    expect(r.failures.map((f) => f.reason)).toEqual([
+      expect.stringMatching(/^record 0 does not validate/),
+      expect.stringMatching(/^record 2 does not validate/),
+      expect.stringMatching(
+        /^\d+ more problems after record 0, which may follow from it/,
+      ),
+    ]);
+  });
+
+  it('still lists what was wrong before the first invalid record', async () => {
+    const bad = decision({
+      id: 'd1',
+      settles: [
+        {
+          claim: 'c1',
+          supersedes: 'g1',
+          because: 'x',
+          content: content('One.'),
+        },
+      ],
+    });
+    const last: LedgerRecord = Object.assign(decision({ id: 'd2' }), {
+      extra: 1,
+    });
+    const alone = await run(ledger(genesis(), bad));
+    expect(alone.failures.length).toBeGreaterThan(0);
+    const r = await run(ledger(genesis(), bad, last));
+    expect(r.failures).toEqual([
+      ...alone.failures,
+      expect.objectContaining({
+        reason: expect.stringMatching(/^record 2 does not validate/),
+      }),
+    ]);
+  });
+
   it('fails a record that does not validate against the schema', async () => {
     const bad = {
       type: 'statement',

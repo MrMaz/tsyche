@@ -1226,10 +1226,14 @@ class RefusedError extends Error {}
  * Ledger problems that don't stop a read-only command: form (load, I-JSON) and reading (schema, invariants).
  */
 function ledgerProblems(loaded: LoadedLedger, view: LedgerView): Failure[] {
-  return [
-    ...formFailures(loaded.ledger, loaded.issues, { schema: false }),
-    ...view.failures,
-  ];
+  return [...loadProblems(loaded), ...view.failures];
+}
+
+/**
+ * What is wrong with a ledger's files and form, which the view doesn't know.
+ */
+function loadProblems(loaded: LoadedLedger): Failure[] {
+  return formFailures(loaded.ledger, loaded.issues, { schema: false });
 }
 
 /**
@@ -1300,6 +1304,37 @@ function execRunsIn(
 }
 
 /**
+ * A report as it should be, and what is wrong with the file that holds it.
+ */
+interface WrittenReport {
+  file: string;
+  /**
+   * The file, as shown to the user.
+   */
+  name: string;
+  text: string;
+  /**
+   * Set when the file is missing or says something else.
+   */
+  stale?: string;
+}
+
+/**
+ * Compare a rendered report with its file. Line endings don't count, on either
+ * side: a Windows checkout may hold the report with CRLF, and a claim's text
+ * may carry CRLF into the rendered report.
+ */
+function compareReport(file: string, text: string): WrittenReport {
+  const lf = (s: string) => s.replace(/\r\n/g, '\n');
+  const name = relative(process.cwd(), file) || file;
+  if (!existsSync(file))
+    return { file, name, text, stale: `${name} is missing` };
+  return lf(readFileSync(file, 'utf8')) === lf(text)
+    ? { file, name, text }
+    : { file, name, text, stale: `${name} is out of date` };
+}
+
+/**
  *
  */
 async function evidenceCommand(args: Args): Promise<number> {
@@ -1332,14 +1367,33 @@ async function evidenceCommand(args: Args): Promise<number> {
   const run = executed ? executed.run : readRuns(runs);
   const loaded = load(loc.path);
   const view = await readLedger(loaded.ledger, { modules: config.registry });
-  const problems = ledgerProblems(loaded, view);
-  reportProblems(problems);
+
+  let written: WrittenReport | undefined;
+  if (reportPath !== undefined) {
+    const report = await buildReport(view, {
+      modules: config.registry,
+      run,
+      ...(groupBy ? { groupBy } : {}),
+    });
+    written = compareReport(
+      resolve(reportPath),
+      renderReportMarkdown(report, { run: true }),
+    );
+  }
+  const stale = update ? undefined : written?.stale;
   const result = await checkEvidence(view, run, {
     profiles,
     modules: config.registry,
     ...(config.evidence.resolveSubjects !== undefined
       ? { resolveSubjects: config.evidence.resolveSubjects }
       : {}),
+    problems: [
+      ...loadProblems(loaded).map((f) => ({ kind: 'ledger' as const, ...f })),
+      ...(executed && !executed.passed
+        ? [{ kind: 'command' as const, reason: 'a test command failed' }]
+        : []),
+      ...(stale ? [{ kind: 'report' as const, reason: stale }] : []),
+    ],
   });
   const valid = validateEvidenceResult(result);
   if (!valid.valid)
@@ -1350,42 +1404,20 @@ async function evidenceCommand(args: Args): Promise<number> {
     `${args.bools.has('json') ? JSON.stringify(result, null, 2) : renderEvidence(result, view.namespace)}\n`,
   );
 
-  let reportOk = true;
-  if (reportPath !== undefined) {
-    const file = resolve(reportPath);
-    const report = await buildReport(view, {
-      modules: config.registry,
-      run,
-      ...(groupBy ? { groupBy } : {}),
-    });
-    const text = renderReportMarkdown(report, { run: true });
-    // line endings don't count, on either side: a Windows checkout may hold the
-    // report with CRLF, and a claim's text may carry CRLF into the rendered report
-    const lf = (s: string) => s.replace(/\r\n/g, '\n');
-    const current = existsSync(file)
-      ? lf(readFileSync(file, 'utf8'))
-      : undefined;
-    const same = current === lf(text);
-    if (update) {
-      if (!same) writeFileSync(file, text);
-      process.stderr.write(
-        `evidence: ${same ? 'report unchanged' : 'wrote'} ${relative(process.cwd(), file) || file}${executed && !executed.passed ? ' (it shows the failing covers)' : ''}\n`,
-      );
-    } else if (!same) {
-      reportOk = false;
-      process.stderr.write(
-        `evidence: ${relative(process.cwd(), file) || file} is ${current === undefined ? 'missing' : 'out of date'}; run again with --update and review the diff\n`,
-      );
-    }
+  reportProblems(result.problems?.filter((p) => p.kind === 'ledger') ?? []);
+  if (written && update) {
+    if (written.stale) writeFileSync(written.file, written.text);
+    process.stderr.write(
+      `evidence: ${written.stale ? 'wrote' : 'report unchanged'} ${written.name}${executed && !executed.passed ? ' (it shows the failing covers)' : ''}\n`,
+    );
   }
+  if (stale)
+    process.stderr.write(
+      `evidence: ${stale}; run again with --update and review the diff\n`,
+    );
   if (executed && !executed.passed)
     process.stderr.write('evidence: a test command failed\n');
-  return result.pass &&
-    !problems.length &&
-    reportOk &&
-    (executed?.passed ?? true)
-    ? 0
-    : 1;
+  return result.pass ? 0 : 1;
 }
 
 /**
