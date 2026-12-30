@@ -13,6 +13,25 @@ export interface ExportViewOptions {
 }
 
 /**
+ * A ledger as read, narrowed to what an export should hold.
+ */
+export interface ExportedView extends LedgerView {
+  /**
+   * What was left out, for the export to say so; absent when nothing was asked to be.
+   */
+  narrowed?: {
+    /**
+     * How many claims the filter left out, withdrawn ones included; absent without a filter.
+     */
+    claims?: number;
+    /**
+     * Whether the claims' subjects were left out.
+     */
+    subjects?: true;
+  };
+}
+
+/**
  * The content without its subjects.
  */
 function withoutSubjects(content: ClaimContent): ClaimContent {
@@ -30,9 +49,9 @@ function withoutSubjects(content: ClaimContent): ClaimContent {
 export function exportView(
   view: LedgerView,
   options: ExportViewOptions = {},
-): LedgerView {
+): ExportedView {
   const { claims: wanted = () => true, subjects = true } = options;
-  const narrowed = (c: ClaimState): ClaimState =>
+  const without = (c: ClaimState): ClaimState =>
     subjects
       ? c
       : {
@@ -42,13 +61,24 @@ export function exportView(
             ? { lastContent: withoutSubjects(c.lastContent) }
             : {}),
         };
+  const claims = new Map(
+    [...view.claims]
+      .filter(([id]) => wanted(id))
+      .map(([id, c]) => [id, without(c)] as const),
+  );
   return {
     ...view,
-    claims: new Map(
-      [...view.claims]
-        .filter(([id]) => wanted(id))
-        .map(([id, c]) => [id, narrowed(c)] as const),
-    ),
+    claims,
+    ...(options.claims || !subjects
+      ? {
+          narrowed: {
+            ...(options.claims
+              ? { claims: view.claims.size - claims.size }
+              : {}),
+            ...(subjects ? {} : { subjects: true }),
+          },
+        }
+      : {}),
   };
 }
 

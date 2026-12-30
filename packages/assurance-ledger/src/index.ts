@@ -161,8 +161,19 @@ export {
 export {
   exportView,
   leftOutDependencies,
+  type ExportedView,
   type ExportViewOptions,
 } from './export-view';
+export {
+  declarationsIn,
+  type Declaration,
+  type DeclarationKind,
+} from './declarations';
+export {
+  checkDocument,
+  type DocumentProblem,
+  type DocumentResult,
+} from './documents';
 export {
   checkMentions,
   mentionPatternProblem,

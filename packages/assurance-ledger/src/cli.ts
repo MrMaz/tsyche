@@ -44,6 +44,7 @@ import {
 } from './checker';
 import { type CoversRun, CoversRunError, loadCoversRuns } from './covers-run';
 import { decisionDigest, head } from './digest';
+import { checkDocument } from './documents';
 import {
   type EvidenceProfile,
   checkEvidence,
@@ -139,6 +140,7 @@ Usage:
   assurance-ledger export --format <id> --out <dir> [--claims id:<regex>] [--no-subjects]
                          [--ledger <dir|file>] [--config <file> | --no-config]
   assurance-ledger mentions --in <file|dir>... [--ledger <dir|file>] [--config <file>]
+  assurance-ledger documents [--ledger <dir|file>] [--config <file>]
   assurance-ledger import --format <id> --from <dir> [--name <name>] [--ledger <dir>]
                          [--config <file> | --no-config] [--json]
   assurance-ledger import --format <id> --from <dir> --select <ID>=<item> --by <principal> [--about <CLAIM>]
@@ -149,10 +151,10 @@ Usage:
              single-file ledger. Default: ./.assurance. new, accept, append, reject
              and import need a directory.
 --config     config.json (data: { builtins?: boolean, evidence?: { resolveSubjects?: boolean },
-             mentions?: { pattern: string } })
+             mentions?: { pattern: string }, documents?: [{ claims: "id:<regex>", in: string[] }] })
              or an ES module exporting { modules?: [...], profiles?: [...], builtins?: boolean,
-             formats?: [...], evidence?: {...}, mentions?: {...} }. Default: config.json, else config.mjs,
-             in the ledger directory or next to a single-file ledger. A .mjs config is code from the repository: a
+             formats?: [...], evidence?: {...}, mentions?: {...}, documents?: [...] }.
+             Default: config.json, else config.mjs, in the ledger directory or next to a single-file ledger. A .mjs config is code from the repository: a
              change under review can alter it; prefer config.json when it is enough.
 --no-config  don't load any config; a ledger that requires modules then fails with a
              module failure. head and new use no config.
@@ -186,7 +188,8 @@ Usage:
              one the config registers.
 --out        export: the directory to write to. Only files an earlier export wrote are replaced,
              or deleted when they are no longer part of it.
---claims     export: only the claims whose id the regex matches, such as id:^BILLING-.
+--claims     export: only the claims whose id the regex matches, such as id:^BILLING-. The export says
+             that it is partial.
 --no-subjects  export: leave out what each claim constrains, such as source files.
 --in         mentions: a Markdown file, or a directory to read them from; repeatable. Each claim id
              they name must be a settled claim. The config's mentions.pattern says what an id
@@ -209,12 +212,16 @@ Usage:
              append: the human who sponsors an agent's or process's proposal (required for one).
 --statement  reject: an open proposal to decline; repeatable. One decision declines them all.
 
+documents checks the config's documents: each claim its filter matches must be declared in
+the document's Markdown, as <!-- explains: <CLAIM>, ... --> or <!-- omits: <CLAIM>, ... <why> -->,
+and must say what it said at the decision the file names in <!-- reviewed: <DECISION> -->.
+
 Drafts are written to <ledger dir>/drafts/, which the loader ignores. accept and append
 never edit existing records: they validate the draft, append it as the next numbered
 file in ledger/ and delete the draft. reject adds its decision directly, with no draft.
 
 Exit codes: 0 pass, 1 the ledger or the evidence fails (check, evidence), a file names
-a claim that isn't settled (mentions), the ledger has problems
+a claim that isn't settled (mentions), a document doesn't deal with a claim (documents), the ledger has problems
 (brief, head, report), or a record or file is refused (new, accept, append, reject, export, import); 2 usage,
 load, configuration or internal error.`;
 
@@ -390,6 +397,7 @@ const ALLOWED: Record<string, string[]> = {
     'help',
   ],
   mentions: ['ledger', 'in', 'config', 'help'],
+  documents: ['ledger', 'config', 'help'],
   import: [
     'ledger',
     'format',
@@ -647,6 +655,17 @@ interface EvidenceConfig {
   resolveSubjects?: boolean;
 }
 
+/**
+ * A document the config names, to check against the claims it must deal with.
+ */
+interface DocumentConfig {
+  claims: (id: string) => boolean;
+  /**
+   * Files and directories, relative to the repository's top level.
+   */
+  in: string[];
+}
+
 interface LoadedConfig {
   registry: ModuleRegistry;
   profiles: EvidenceProfile[];
@@ -659,6 +678,7 @@ interface LoadedConfig {
    * The regex for claim ids named in Markdown, if the config has one.
    */
   mentionPattern?: string;
+  documents: DocumentConfig[];
 }
 
 /**
@@ -703,6 +723,34 @@ function mentionsConfig(
 }
 
 /**
+ * The config's `documents`, checked.
+ */
+function documentsConfig(value: unknown, from: string): DocumentConfig[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value))
+    throw new SetupError(`${from}: documents must be an array`);
+  return value.map((d: unknown, i) => {
+    const at = `${from}: documents[${i}]`;
+    if (!isObject(d)) throw new SetupError(`${at} must be an object`);
+    for (const k of Object.keys(d))
+      if (k !== 'claims' && k !== 'in')
+        throw new SetupError(`${at}.${k} is not an option (claims, in)`);
+    const parsed = idRegex(typeof d.claims === 'string' ? d.claims : '');
+    if (parsed.problem !== undefined)
+      throw new SetupError(`${at}.claims: ${parsed.problem}`);
+    const given: unknown[] = Array.isArray(d.in) ? d.in : [];
+    const paths = given.filter(
+      (p): p is string => !!p && typeof p === 'string',
+    );
+    if (!paths.length || paths.length !== given.length)
+      throw new SetupError(
+        `${at}.in must be an array of files or directories, with at least one`,
+      );
+    return { claims: (id) => parsed.regex.test(id), in: paths };
+  });
+}
+
+/**
  *
  */
 async function importModule(path: string): Promise<Record<string, unknown>> {
@@ -741,6 +789,7 @@ const NO_CONFIG = (): LoadedConfig => ({
   profiles: [],
   formats: [],
   evidence: {},
+  documents: [],
 });
 
 /**
@@ -767,9 +816,13 @@ async function loadConfig(args: Args, loc: Location): Promise<LoadedConfig> {
         throw new SetupError(
           `${configPath}: ${k} need code; use config.mjs for them`,
         );
-      if (!['builtins', 'evidence', 'mentions', '$comment'].includes(k))
+      if (
+        !['builtins', 'evidence', 'mentions', 'documents', '$comment'].includes(
+          k,
+        )
+      )
         throw new SetupError(
-          `${configPath}: ${k} is not a config option (builtins, evidence, mentions)`,
+          `${configPath}: ${k} is not a config option (builtins, evidence, mentions, documents)`,
         );
     }
     if (config.builtins !== undefined && typeof config.builtins !== 'boolean')
@@ -782,6 +835,7 @@ async function loadConfig(args: Args, loc: Location): Promise<LoadedConfig> {
       formats: [],
       evidence: evidenceConfig(config.evidence, configPath),
       ...mentionsConfig(config.mentions, configPath),
+      documents: documentsConfig(config.documents, configPath),
     };
   }
   const ns = await importModule(configPath);
@@ -789,7 +843,7 @@ async function loadConfig(args: Args, loc: Location): Promise<LoadedConfig> {
   const config = 'default' in ns ? ns.default : ns;
   if (!isObject(config))
     throw new SetupError(
-      `${configPath}: must export an object with modules, profiles, formats, builtins, evidence or mentions`,
+      `${configPath}: must export an object with modules, profiles, formats, builtins, evidence, mentions or documents`,
     );
   if (config.builtins !== undefined && typeof config.builtins !== 'boolean')
     throw new SetupError(`${configPath}: builtins must be true or false`);
@@ -813,6 +867,7 @@ async function loadConfig(args: Args, loc: Location): Promise<LoadedConfig> {
         : validFormats(config.formats, configPath),
     evidence: evidenceConfig(config.evidence, configPath),
     ...mentionsConfig(config.mentions, configPath),
+    documents: documentsConfig(config.documents, configPath),
   };
 }
 
@@ -2110,19 +2165,23 @@ const shownPath = (path: string) =>
   (relative(process.cwd(), path) || path).split(sep).join('/');
 
 /**
- * The Markdown at the paths --in gives, each file once, and what can't be
+ * The Markdown at some paths, relative to `base`, each file once, and what can't be
  * read. In a directory, files that an export wrote are left out: they name
  * withdrawn claims on purpose. A file named itself is always read.
  */
-function markdownAt(paths: string[]): {
+function markdownAt(
+  paths: string[],
+  base: string,
+  missing: (path: string) => Error,
+): {
   files: FormatFile[];
   problems: string[];
 } {
   const files = new Map<string, string>();
   const problems = new Set<string>();
   for (const given of paths) {
-    const path = resolve(given);
-    if (!existsSync(path)) throw new UsageError(`--in ${given} does not exist`);
+    const path = resolve(base, given);
+    if (!existsSync(path)) throw missing(given);
     if (!statSync(path).isDirectory()) {
       try {
         const text = decodeUtf8(readFileSync(path));
@@ -2157,7 +2216,11 @@ async function mentionsCommand(args: Args): Promise<number> {
     throw new SetupError(
       'mentions needs a pattern for claim ids in the config, such as "mentions": { "pattern": "BILLING-[A-Z]+-\\\\d+" }',
     );
-  const { files, problems: unread } = markdownAt(paths);
+  const { files, problems: unread } = markdownAt(
+    paths,
+    process.cwd(),
+    (path) => new UsageError(`--in ${path} does not exist`),
+  );
   if (!files.length && !unread.length)
     throw new UsageError(
       `--in ${paths.join(', ')}: no Markdown to check (files an export wrote don't count)`,
@@ -2183,6 +2246,58 @@ async function mentionsCommand(args: Args): Promise<number> {
     ].join('\n'),
   );
   return lines.length ? 1 : 0;
+}
+
+/**
+ * documents: check that each document the config names deals with every claim it must.
+ */
+async function documentsCommand(args: Args): Promise<number> {
+  const loc = ledgerLocation(args);
+  const { registry, documents } = await loadConfig(args, loc);
+  if (!documents.length)
+    throw new SetupError(
+      'documents needs documents in the config, such as "documents": [{ "claims": "id:^BILLING-", "in": ["skills/billing"] }]',
+    );
+  const read = documents.map((d) => {
+    const name = d.in.join(', ');
+    const found = markdownAt(
+      d.in,
+      loc.top ?? process.cwd(),
+      (path) => new SetupError(`documents: ${path} does not exist`),
+    );
+    if (!found.files.length && !found.problems.length)
+      throw new SetupError(
+        `documents: ${name}: no Markdown to check (files an export wrote don't count)`,
+      );
+    return { ...found, name, claims: d.claims };
+  });
+  const loaded = load(loc.path);
+  const view = await readLedger(loaded.ledger, { modules: registry });
+  const problems = ledgerProblems(loaded, view);
+  if (problems.length)
+    refuseWith(
+      'the ledger has problems; fix them before checking documents against its claims',
+      problems,
+    );
+  const results = read.map(({ name, claims, files, problems: unread }) => {
+    const r = checkDocument(view, claims, files);
+    const lines = [
+      ...unread,
+      ...r.problems.map((p) =>
+        p.path === undefined ? p.reason : `${p.path}:${p.line}: ${p.reason}`,
+      ),
+    ];
+    return {
+      pass: !lines.length,
+      text: [
+        `${lines.length ? 'FAIL' : 'PASS'}  ${view.namespace} (${printable(name)}): ${r.explained} explained, ${r.omitted} omitted, ${r.notConsidered} not considered`,
+        ...lines.map((l) => `  ${printable(l)}`),
+        '',
+      ].join('\n'),
+    };
+  });
+  process.stdout.write(results.map((r) => r.text).join(''));
+  return results.every((r) => r.pass) ? 0 : 1;
 }
 
 const count = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
@@ -2420,6 +2535,7 @@ async function main(argv: string[]): Promise<number> {
   if (args.command === 'reject') return rejectCommand(args);
   if (args.command === 'export') return exportCommand(args);
   if (args.command === 'mentions') return mentionsCommand(args);
+  if (args.command === 'documents') return documentsCommand(args);
   if (args.command === 'import') return importCommand(args);
   throw new UsageError(`unknown command ${args.command}`);
 }

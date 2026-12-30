@@ -357,9 +357,92 @@ describe('a narrowed export', () => {
         .join('');
     expect(text(v).match(/x-alr-subjects/g)).toHaveLength(4);
     expect(text(exportView(v, { subjects: false }))).toBe(
-      text(v).replace(/x-alr-subjects:.*\n(?: .*\n)*/g, ''),
+      text(v)
+        .replace(/x-alr-subjects:.*\n(?: .*\n)*/g, '')
+        .replace(
+          '---\n\n# Claims',
+          '---\n\nWhat each claim constrains (its subjects) was left out.\n\n# Claims',
+        ),
     );
     expect(v.claims.get('A-1')?.content?.subjects).toEqual(['ts:pkg#A']);
+  });
+});
+
+describe('the index of a narrowed export', () => {
+  const some = [
+    decision({
+      id: 'd1',
+      settles: ['A-1', 'A-2', 'B-1'].map((claim) => ({
+        claim,
+        content: content(`${claim}.`),
+      })),
+    }),
+    decision({
+      id: 'd2',
+      settles: [
+        { claim: 'A-2', withdraw: true, supersedes: 'd1', because: 'Gone.' },
+      ],
+    }),
+  ];
+  const index = async (
+    options: Parameters<typeof exportView>[1],
+    previous: ReadonlyMap<string, string> = none,
+  ) => {
+    const v = exportView(await view(...some), options);
+    const { frontmatter, body } = parseOkf(
+      okfFormat.export!(v, previous)[0].text,
+    )!;
+    return { description: String(frontmatter.description), body };
+  };
+  const onlyB = (id: string) => id.startsWith('B-');
+
+  it('says in its body that it is partial, and how many claims it left out', async () => {
+    const { description, body } = await index({ claims: onlyB });
+    expect(body).toContain(
+      "**This export is partial.** Its claims were selected by id: it holds 1 of the ledger's 3, withdrawn ones included, and 2 were left out.",
+    );
+    expect(body).not.toContain('subjects');
+    expect(description).toMatch(/^Selected claims of the /);
+    expect((await index({ claims: (id) => id !== 'A-1' })).body).toContain(
+      'and 1 was left out.',
+    );
+  });
+
+  it('does not say that it is partial when the filter leaves nothing out', async () => {
+    const { description, body } = await index({ claims: () => true });
+    expect(body).toContain("it holds 3 of the ledger's 3");
+    expect(body).toContain('0 were left out');
+    expect(body).not.toContain('partial');
+    // kept by later exports, when the filter may leave some out
+    expect(description).toMatch(/^Selected claims of the /);
+  });
+
+  it('says that subjects were left out, with a filter or without', async () => {
+    const notice = 'What each claim constrains (its subjects) was left out.';
+    const all = await index({ subjects: false });
+    expect(all.body).toContain(notice);
+    expect(all.body).not.toContain('selected by id');
+    expect(all.description).toMatch(/^What the .* project has decided/);
+    const both = await index({ claims: onlyB, subjects: false });
+    expect(both.body).toContain(notice);
+    expect(both.body).toContain('partial');
+  });
+
+  it('follows each export in its body, while its frontmatter is kept', async () => {
+    const v = await view(...some);
+    const whole = okfFormat.export!(v, none)[0];
+    expect(whole.text).not.toMatch(/partial|left out/);
+    const narrowed = okfFormat.export!(
+      exportView(v, { claims: onlyB, subjects: false }),
+      new Map([[whole.path, whole.text]]),
+    )[0];
+    expect(narrowed.text).toContain('**This export is partial.**');
+    expect(narrowed.text).toContain('project has decided');
+    const again = okfFormat.export!(
+      v,
+      new Map([[narrowed.path, narrowed.text]]),
+    )[0];
+    expect(again.text).toBe(whole.text);
   });
 });
 

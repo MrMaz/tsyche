@@ -1,4 +1,5 @@
 import { digest } from '../digest';
+import type { ExportedView } from '../export-view';
 import { errorMessage, isObject } from '../guards';
 import { type ClaimState, type LedgerView } from '../reader';
 import type { DecisionRecord, PrincipalKind } from '../types';
@@ -177,7 +178,7 @@ function claimDocument(
  * added to it stays (OKF §8.1), with only `okf_version` brought up to date.
  */
 function indexFrontmatter(
-  view: LedgerView,
+  view: ExportedView,
   previous: string | undefined,
 ): string {
   const kept = previous === undefined ? undefined : splitOkf(previous)?.yaml;
@@ -185,7 +186,7 @@ function indexFrontmatter(
     return [
       `okf_version: ${JSON.stringify(OKF_VERSION)}`,
       `title: ${JSON.stringify(`${view.namespace} claims`)}`,
-      `description: ${JSON.stringify(`What the ${view.namespace} project has decided, one document per claim, exported from its Assurance Ledger.`)}`,
+      `description: ${JSON.stringify(`${view.narrowed?.claims === undefined ? `What the ${view.namespace} project has decided` : `Selected claims of the ${view.namespace} project`}, one document per claim, exported from its Assurance Ledger.`)}`,
     ].join('\n');
   let now: OkfDocument | undefined;
   try {
@@ -201,10 +202,29 @@ function indexFrontmatter(
 }
 
 /**
+ * What the export leaves out, for the index's body: its frontmatter is kept
+ * from one export to the next, so it can't be relied on to say so.
+ */
+function narrowedNotice({ claims, narrowed }: ExportedView): string[] {
+  const out: string[] = [];
+  const leftOut = narrowed?.claims;
+  if (leftOut !== undefined) {
+    const total = claims.size + leftOut;
+    out.push(
+      `${leftOut ? '**This export is partial.** ' : ''}Its claims were selected by id: it holds ${claims.size} of the ledger's ${total}, withdrawn ones included, and ${leftOut} ${leftOut === 1 ? 'was' : 'were'} left out.`,
+      '',
+    );
+  }
+  if (narrowed?.subjects)
+    out.push('What each claim constrains (its subjects) was left out.', '');
+  return out;
+}
+
+/**
  * The bundle's index: every claim, with a link to its document.
  */
 function indexText(
-  view: LedgerView,
+  view: ExportedView,
   fileNames: ReadonlyMap<string, string>,
   previous: string | undefined,
 ): string {
@@ -226,6 +246,7 @@ function indexText(
     indexFrontmatter(view, previous),
     '---',
     '',
+    ...narrowedNotice(view),
     ...section(
       'Claims',
       all.filter((c) => !c.withdrawn),
@@ -241,7 +262,7 @@ function indexText(
  *
  */
 function exportOkf(
-  view: LedgerView,
+  view: ExportedView,
   previous: ReadonlyMap<string, string>,
 ): FormatFile[] {
   const kinds = principalKinds(view);

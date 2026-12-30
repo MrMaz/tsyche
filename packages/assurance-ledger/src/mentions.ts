@@ -1,3 +1,4 @@
+import { withoutReviewed } from './declarations';
 import { errorMessage } from './guards';
 import type { LedgerView } from './reader';
 
@@ -87,7 +88,7 @@ export function mentionsIn(
 /**
  * Why an id isn't a settled claim, or undefined if it is one.
  */
-function unsettled(view: LedgerView, id: string): string | undefined {
+export function unsettled(view: LedgerView, id: string): string | undefined {
   const claim = view.claims.get(id);
   if (claim)
     return claim.withdrawn ? `is withdrawn (by ${claim.decision})` : undefined;
@@ -97,7 +98,7 @@ function unsettled(view: LedgerView, id: string): string | undefined {
 
 /**
  * Check that every claim id some files name is a settled claim. An id that
- * `pattern` doesn't match isn't seen.
+ * `pattern` doesn't match isn't seen, nor is the decision a `reviewed` marker names.
  */
 export function checkMentions(
   view: LedgerView,
@@ -105,7 +106,14 @@ export function checkMentions(
   files: readonly { path: string; text: string }[],
 ): MentionsResult {
   const found = files.flatMap(({ path, text }) =>
-    mentionsIn(text, pattern, view.ids.keys()).map((m) => ({ path, ...m })),
+    mentionsIn(
+      withoutReviewed(text, (id) => view.ids.get(id) === 'decision'),
+      pattern,
+      view.ids.keys(),
+    ).map((m) => ({
+      path,
+      ...m,
+    })),
   );
   return {
     mentions: found.length,

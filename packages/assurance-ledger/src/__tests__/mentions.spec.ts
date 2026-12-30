@@ -86,6 +86,16 @@ describe('mentions', () => {
     });
   });
 
+  it('does not take the decision a reviewed marker names for a claim', async () => {
+    const v = await readLedger(evidenceLedger(), { modules: MODULES });
+    const text = '<!-- reviewed:\r\nd2 -->\r\nC-1 d2\r\n';
+    const r = checkMentions(v, '[A-Z]-\\d+|d\\d', [{ path: 'a.md', text }]);
+    expect(r.mentions).toBe(2);
+    expect(r.problems).toMatchObject([{ line: 3, id: 'd2' }]);
+    const claim = [{ path: 'a.md', text: '<!-- reviewed: C-4 -->' }];
+    expect(checkMentions(v, 'C-\\d+', claim).problems).toHaveLength(1);
+  });
+
   it.each([
     [undefined, /must be a regex/],
     ['', /must be a regex/],
