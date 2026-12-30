@@ -8,8 +8,8 @@ A checker, a brief builder, head computation and mirror reporting for the
 > are registered as `files-provisional@0.1` and `ts-provisional@0.1`, never under the ids
 > of the real Files and TypeScript binding modules, whose specs aren't published yet.
 >
-> The format version stays `0.1` during alpha, although a new release may change the
-> vocabulary. Only the current words are valid: a ledger that uses replaced ones fails
+> A change to the format that makes existing valid records fail now bumps `assuranceLedger`.
+> Earlier alphas replaced words without bumping it: a ledger that uses the old ones fails
 > `check`, and stays on the release that wrote it or starts again. The
 > [changelog](https://github.com/MrMaz/tsyche/blob/main/packages/assurance-ledger/CHANGELOG.md)
 > lists each such change.
@@ -38,7 +38,8 @@ This package:
 - converts to and from other formats, starting with Open Knowledge Format (`export`,
   `import`), whole or only [some claims](#shipping-a-packages-claims);
 - checks that the claims named in Markdown, such as an agent skill, are still settled
-  (`mentions`).
+  (`mentions`), and that a document [deals with every claim](#documents-that-deal-with-every-claim)
+  it should (`documents`).
 
 Results validate against the JSON Schemas in `schema/`.
 
@@ -275,6 +276,7 @@ assurance-ledger reject --id <ID> --statement <PROPOSAL>... --principal <human i
 assurance-ledger export --format <id> --out <dir> [--claims id:<regex>] [--no-subjects]
                        [--ledger <dir|file>] [--config <file> | --no-config]
 assurance-ledger mentions --in <file|dir>... [--ledger <dir|file>] [--config <file>]
+assurance-ledger documents [--ledger <dir|file>] [--config <file>]
 assurance-ledger import --format <id> --from <dir> [--name <name>] [--ledger <dir>]
                        [--config <file> | --no-config] [--json]
 assurance-ledger import --format <id> --from <dir> --select <ID>=<item> --by <principal> [--about <CLAIM>]
@@ -323,7 +325,7 @@ origin/main,main`).
   They print any problems to stderr and exit 1. `brief` still prints the brief;
   `head` prints nothing.
 
-| Exit code | `check`, `evidence`, `mentions`              | `brief`, `head`, `report`                    | `new`, `accept`, `append`, `reject`, `export`, `import` |
+| Exit code | `check`, `evidence`, `mentions`, `documents` | `brief`, `head`, `report`                    | `new`, `accept`, `append`, `reject`, `export`, `import` |
 | --------- | -------------------------------------------- | -------------------------------------------- | ------------------------------------------------------- |
 | 0         | passes                                       | done, no ledger problems                     | done                                                    |
 | 1         | fails                                        | the ledger has problems (reported on stderr) | refused (stderr says why)                               |
@@ -363,10 +365,10 @@ change, because it is computed over the records, not their paths.
 A ledger requires a module in a decision (`sets.modules.require`, for example
 `["files-provisional@0.1"]`). The config registers the implementation.
 
-`check`, `brief`, `evidence`, `report`, `accept`, `append`, `reject`, `export`, `import` and `mentions` load `config.json`
+`check`, `brief`, `evidence`, `report`, `accept`, `append`, `reject`, `export`, `import`, `mentions` and `documents` load `config.json`
 from the ledger directory (or next to a single-file ledger), else `config.mjs`. `--config <file>`
 names another file, and `--no-config` loads none. `head` and `new` use no config and
-reject both flags; `mentions` needs one, and rejects `--no-config`. Having both files is an error (exit 2) for every command, whatever
+reject both flags; `mentions` and `documents` need one, and reject `--no-config`. Having both files is an error (exit 2) for every command, whatever
 flags are given. With `--change-rev`, the config still comes from the working tree.
 
 **`config.json` is data, never executed.** Prefer it when it is enough:
@@ -380,11 +382,13 @@ flags are given. With `--change-rev`, the config still comes from the working tr
   see [Evidence](#evidence).
 - `mentions.pattern` is a regex for claim ids, used by `mentions`; see
   [Shipping a package's claims](#shipping-a-packages-claims).
+- `documents` lists documents and the claims each must deal with, used by `documents`; see
+  [Documents that deal with every claim](#documents-that-deal-with-every-claim).
 - Anything else except `$comment` is refused, including `modules`, `profiles` and `formats`, which need code.
 
 **`config.mjs`** is an ES module that exports `modules` (and optionally `profiles`, see
 [Profiles](#profiles), `formats`, see [Adding a format](#adding-a-format), `builtins`,
-`evidence` and `mentions`). If a ledger requires a module that
+`evidence`, `mentions` and `documents`). If a ledger requires a module that
 isn't registered, the check fails with a `module` failure. Each module needs `kind`,
 `id` and `version`; a binding also needs `schemes` and `matches`, and a proof scheme
 needs `verify`. A malformed config exits 2.
@@ -894,10 +898,15 @@ In CI, export again, run `git diff --exit-code`, then run `mentions`. If the pac
 - Withdrawn claims that match are exported too, as `deprecated`.
 - A `dependsOn` may name a claim that isn't exported. Its id stays, marked
   `(not in this export)`, and the command prints which claims those are.
+- The body of `index.md` says that the export is partial, and how many claims were left out,
+  withdrawn ones included. The `description` of a new index says that it holds selected
+  claims. An existing index keeps its frontmatter, so if you narrow an earlier export, check
+  its `description`, or delete `index.md` first to have it written again.
 - A filter that matches nothing is refused (exit 1), and nothing changes.
 
 **`--no-subjects`** leaves out what each claim constrains. Subjects usually name source files,
-which a published package often doesn't contain. A `mirror` stays, and may name a file too.
+which a published package often doesn't contain. The body of `index.md` says that they were left
+out. A `mirror` stays, and may name a file too.
 
 **`mentions`** fails (exit 1) on an id that isn't a settled claim: withdrawn, mistyped, or the
 id of a decision or a statement.
@@ -917,6 +926,70 @@ FAIL  billing: 12 mentions of 8 ids in 3 files
 - In a directory it reads the `.md` files. It skips names that start with `.`, symbolic links,
   and files that an export wrote, since an export names withdrawn claims on purpose.
 - A path that doesn't exist, no Markdown to check, or no pattern is an error (exit 2).
+
+### Documents that deal with every claim
+
+`mentions` can't see what a document leaves out: a skill that never mentions a refusal or an
+unsafe default passes. `documents` checks that someone made a choice about each claim. List the
+documents in the [config](#config-file), with the claims each must deal with:
+
+```json
+{ "documents": [{ "claims": "id:^BILLING-", "in": ["skills/billing"] }] }
+```
+
+`claims` takes `id:` and a regex. `in` names Markdown files, or directories to read them from as
+`mentions` does, relative to the repository's top level. All the files of one entry are one
+document.
+
+The document declares what it deals with in HTML comments, which a rendered page doesn't show:
+
+```md
+<!-- reviewed: BILLING-DEC-031 -->
+
+## Rounding
+
+<!-- explains: BILLING-INV-001, BILLING-INV-002 -->
+
+Totals round half to even, once per invoice.
+
+<!-- omits: BILLING-INV-007, BILLING-INV-008
+     Internal: an app can't act on them -->
+```
+
+- **`explains`** names the claims that the text explains. Naming an id only in the text doesn't
+  explain it.
+- **`omits`** names claims left out on purpose, then why. The reason goes for all of them.
+- **`reviewed`** names the decision up to which the file was checked against the ledger. A file
+  that explains or omits anything needs exactly one.
+
+`assurance-ledger documents` then fails (exit 1) on:
+
+- a settled claim that matches the filter and is neither explained nor omitted, so a new claim
+  fails until someone decides. Claims with `enforced: false` count too;
+- a claim whose text or `enforced` changed after the `reviewed` decision. Read the document
+  again, then move the marker. A decision that changes only other fields, such as subjects,
+  needs no review;
+- an explained or omitted id that isn't a settled claim, a claim both explained and omitted, or an
+  omission with no reason;
+- a filter that matches no settled claim.
+
+```
+FAIL  billing (skills/billing): 21 explained, 162 omitted, 1 not considered
+  BILLING-INV-044 is neither explained nor omitted
+  skills/billing/SKILL.md:5: BILLING-INV-002 was changed by BILLING-DEC-034, after the review at BILLING-DEC-031
+```
+
+A long list of omissions can go in another file of the document, to keep it out of what an agent
+loads first. A comment counts only if it starts its line, with no
+indent, and isn't in a fenced code block. So one inside a list item or a sentence doesn't count.
+
+What it can't do:
+
+- **It can't tell whether the document explains a claim correctly**, or at all. It only shows
+  that someone made a choice about each one.
+- Moving `reviewed` vouches for every claim the file lists, whether or not each was read again.
+- `reviewed` goes by the order of the ledger. A decision from another branch that ends up before
+  the one it names counts as reviewed.
 
 ### Import
 
@@ -1052,7 +1125,7 @@ export default { formats: [csv] };
 
 With `--claims` or `--no-subjects`, `view.claims` holds only what to export, so a format needs
 no code for them if it writes from `view.claims`. A `dependsOn` may then name a claim that isn't
-there. Files the last export wrote and this one doesn't return are deleted.
+there. `view.narrowed` says what was left out, so that the export can say so. Files the last export wrote and this one doesn't return are deleted.
 
 Either of `export` and `import` may be left out. Set `digestVersion`, a number, if you may
 ever change what `digest` covers. `mirrorLocator(path)` turns on
@@ -1203,6 +1276,7 @@ Other exports:
 | Report and drafting | `buildReport`, `renderReportMarkdown`, `draftDecision`, `draftProposal`, `draftFinding`, `draftRejection`, `sponsorStatement`, `localTimestamp`, `recordTime`, `recordFileName`, `placeholderPaths`, `changedPaths`, `locatorsForPaths` |
 | Formats             | `okfFormat`, `exportView`, `leftOutDependencies`, `importStates`, `draftImport`, `similarSource`, `readTree`, `withoutExports`, `writeExport`, and the type `FormatModule`                                                              |
 | Mentions            | `checkMentions`, `mentionsIn`, `mentionPatternProblem`                                                                                                                                                                                  |
+| Documents           | `checkDocument`, `declarationsIn`                                                                                                                                                                                                       |
 
 ## Development
 

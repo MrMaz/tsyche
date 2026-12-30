@@ -135,7 +135,10 @@ describe('export and import', () => {
         /note: exported claims depend on 1 claim not in this export: c1\n$/,
       );
       expect(readdirSync(at('okf/claims'))).toEqual(['P-1.md']);
-      expect(readFileSync(at('okf/index.md'), 'utf8')).not.toContain('c1');
+      const index = readFileSync(at('okf/index.md'), 'utf8');
+      expect(index).not.toContain('c1');
+      expect(index).toMatch(/partial.*holds 1 of the ledger's 2.*1 was left/);
+      expect(index).toContain('(its subjects) was left out');
       expect(readFileSync(at('okf/claims/P-1.md'), 'utf8')).not.toMatch(
         /subjects|b\.ts/,
       );
@@ -147,13 +150,14 @@ describe('export and import', () => {
     it('narrows what a format from the config is given', () => {
       put(
         'f.mjs',
-        `export default { builtins: true, formats: [{ id: 'raw', version: '1', export: (v) => [{ path: 'c.json', text: JSON.stringify([...v.claims.values()].map((c) => c.content)) }] }] };\n`,
+        `export default { builtins: true, formats: [{ id: 'raw', version: '1', export: (v) => [{ path: 'c.json', text: JSON.stringify([v.narrowed ?? null, ...[...v.claims.values()].map((c) => c.content)]) }] }] };\n`,
       );
       const args = ['--format', 'raw', '--config', 'f.mjs', '--out', 'raw'];
       expect(
         cli('export', ...args, '--claims', 'id:^P-', '--no-subjects').code,
       ).toBe(0);
       expect(JSON.parse(readFileSync(at('raw/c.json'), 'utf8'))).toEqual([
+        { claims: 1, subjects: true },
         { text: 'Two.', consequence: 2, dependsOn: ['c1'] },
       ]);
     });

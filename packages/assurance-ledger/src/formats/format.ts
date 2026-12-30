@@ -1,5 +1,5 @@
+import type { ExportedView } from '../export-view';
 import { isObject } from '../guards';
-import type { LedgerView } from '../reader';
 import type { Digest, Locator } from '../types';
 
 /**
@@ -100,10 +100,11 @@ export interface FormatModule {
    * the last export wrote, as they are now, by path; those not returned again
    * are deleted. `view.claims` holds only the claims to export, without their
    * subjects if those are left out; the rest of the view isn't narrowed. A
-   * `dependsOn` may name a claim that isn't there.
+   * `dependsOn` may name a claim that isn't there. `view.narrowed` says what
+   * was left out; the export should say so.
    */
   export?(
-    view: LedgerView,
+    view: ExportedView,
     previous: ReadonlyMap<string, string>,
   ): FormatFile[];
   /**
