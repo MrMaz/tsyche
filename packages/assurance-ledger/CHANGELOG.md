@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.0-alpha.7
+
+- **`documents`.** Checks that a document, such as an agent skill, deals with every settled
+  claim it should. The document declares in HTML comments which claims it explains, which it
+  omits and why, and the decision it was last reviewed at. A claim that is neither explained nor
+  omitted fails, and so does one whose text or `enforced` changed since that review. The
+  config's new `documents` lists the documents and their claims. An earlier release refuses a
+  config.json that has it.
+- `mentions` no longer reads the decision named in a `reviewed` comment as a claim.
+- **A filtered export says that it is partial.** With `--claims`, the body of `index.md` gives
+  the number of claims left out, and a new index no longer says that it holds what the project
+  has decided. With `--no-subjects`, the body says that subjects were left out. An existing
+  index keeps its frontmatter, the old `description` included. A format gets the same
+  facts in `view.narrowed`.
+- **API.** `checkDocument`, `declarationsIn` and the type `ExportedView`.
+- **Docs.** A change to the format that makes existing valid records fail now bumps
+  `assuranceLedger`.
+
 ## 0.1.0-alpha.6
 
 - **`export --claims id:<regex>`.** Exports only the claims whose id matches, in the index
